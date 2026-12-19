@@ -22,7 +22,8 @@ first-class requirement, not an afterthought.
 | Charts | Server-rendered inline SVG sparklines (Go) | No JS chart library |
 | Docker control | Official Go SDK `github.com/docker/docker/client` | Talks to `/var/run/docker.sock` |
 | Compose | `docker compose` CLI via `os/exec` | Compose v2 Go library possible later; its API is not stable |
-| Reverse proxy | Caddy (admin API) | Automatic HTTPS, zero-downtime route switching (Phase 3) |
+| Domains / HTTPS for sites | **Out of scope:** handled by the owner's own reverse proxy | AutoHoster only serves each site on its assigned port |
+| Zero-downtime switching | Built-in Go port proxy (`net/http/httputil`), Phase 3 | No Caddy/Traefik dependency |
 
 **No Node / npm toolchain.** HTMX (and any extra JS such as xterm.js) is vendored as
 static files and embedded into the Go binary with `go:embed`.
@@ -65,8 +66,25 @@ static files and embedded into the Go binary with `go:embed`.
                                      │  - status + metrics sampler  │
                                      └──────────────┬───────────────┘
                      ┌──────────────────────────────┼─────────────────────────┐
-               Docker containers              systemd / PM2              Caddy (routing + TLS)
+               Docker containers              systemd / PM2          port proxy (Phase 3)
 ```
+
+### Deployment topology
+
+```
+ Internet ──▶ owner's reverse proxy ──▶ AutoHoster machine ──NFS──▶ NAS
+             (domains + HTTPS,           - autohoster serve           hosted/this
+              not part of AutoHoster)    - autohoster executor        hosted/that
+                     │                   - MySQL (local disk)         hosted/...
+                     └─ site.example ──▶ - Docker (local disk)
+                        → :8100          - sites on ports 8100–8199
+```
+
+- AutoHoster runs on its **own machine**, separate from the NAS.
+- Site source folders live on the NAS, mounted on the AutoHoster machine (see §3).
+- Each site is reachable on `http://<autohoster-machine>:<port>`. Domain names and HTTPS
+  certificates are configured by the owner in their own reverse proxy, which forwards
+  each domain to the site's port. AutoHoster does not manage domains.
 
 - **Server** and **executor** are two processes (same binary, two subcommands:
   `autohoster serve`, `autohoster executor`).
@@ -102,14 +120,30 @@ All sites live side by side in one root folder on the NAS:
   data should live in Docker volumes or a git-ignored subfolder.
 - AutoHoster's own data (deploy keys, logs, metrics) is never written into site folders.
 
-**NAS notes**
-- If AutoHoster runs on a separate machine with the NAS mounted: prefer **NFS** over SMB
-  (SMB mangles file modes and symlinks that git and builds rely on), map UID/GID so the
-  executor user can write, and expect slower Docker builds since the build context is
-  read over the network.
-- If AutoHoster runs directly on the NAS (Docker on the NAS), paths are local and none
-  of this applies.
-- MySQL's data directory should be on local disk, not on an SMB/NFS share.
+**NAS mount (AutoHoster runs on a separate machine)**
+- Mount the NAS share with **NFSv4** (preferred over SMB: SMB mangles file modes and
+  symlinks that git and builds rely on), e.g. at `/mnt/nas/hosted`, via `/etc/fstab` or a
+  systemd mount unit.
+- AutoHoster's systemd units use `RequiresMountsFor=/mnt/nas/hosted`, so they don't start
+  without the share.
+- **Mount check before every job:** `SITES_ROOT` must contain a marker file
+  `.autohoster-root`. If it is missing (share not mounted), the job fails instead of
+  silently cloning into the empty local mount-point folder.
+- Map UID/GID so the executor user owns the site folders on the NAS.
+- Only the **source checkouts** live on the NAS. Docker's data directory
+  (`/var/lib/docker`: images, layers, volumes) and MySQL's data directory stay on the
+  AutoHoster machine's **local disk**. Docker's storage driver doesn't support NFS, and
+  databases on network shares risk corruption.
+- Docker builds read the build context over the network, so builds are a bit slower.
+  `.dockerignore` in site repos helps.
+- If the share drops mid-deploy, the job fails and the running site keeps running (its
+  image is already on local disk).
+
+**NAS security**
+- NFS export restricted to the AutoHoster machine's IP only, `root_squash` on,
+  read-write only for the `hosted` share, nothing else exported to it.
+- NFS traffic is unencrypted by default: keep it on a trusted LAN/VLAN, or use NFSv4
+  with Kerberos (`sec=krb5p`) for encryption and authentication.
 
 ---
 
@@ -213,7 +247,7 @@ in MySQL (`settings` table) and every site gets one port from that range.
 **Assignment rules**
 1. On site creation the server picks the **lowest free port** in the range.
 2. "Free" means: not in `sites.host_port` **and** not in a small deny-list
-   (AutoHoster's own dashboard/webhook ports, MySQL `3306`, Caddy `80/443`, admin API `2019`).
+   (AutoHoster's own dashboard/webhook ports, MySQL `3306`, SSH `22`, `80/443`).
 3. Done inside one transaction so two sites created at the same time can never get the
    same port:
    ```sql
@@ -251,10 +285,14 @@ in MySQL (`settings` table) and every site gets one port from that range.
    `git fetch origin && git reset --hard origin/<branch>`.
 4. **Build** — via the site's runtime adapter (e.g. `docker build -t site-{id}:{sha}`).
 5. **Start** — Phase 1: stop old container, start new one publishing the site's port
-   (short downtime). Phase 3: blue-green — Caddy owns the public port and proxies to the
-   new container on an internal port.
+   (short downtime). Phase 3: blue-green — AutoHoster's built-in port proxy owns the
+   site's port and forwards to the current container, which runs on an internal port
+   bound to `127.0.0.1`. The new container is started next to the old one, then the proxy
+   switches over. The owner's reverse proxy keeps pointing at the same port and never
+   needs changing.
 6. **Health check** — HTTP GET on the configured path until healthy or timeout.
-7. **Switch** (Phase 3) — update the Caddy route to the new container.
+7. **Switch** (Phase 3) — atomically point the port proxy at the new container;
+   in-flight requests to the old one finish first.
 8. **Cleanup** — stop the old container; keep the last N images for rollback.
 9. **Record** — mark deployment `healthy` or `failed`; update `deployed_sha` and
    `last_deployed_at`.
@@ -460,7 +498,7 @@ AutoHoster/
 │   ├── gitops/                   # clone/fetch with deploy keys
 │   ├── sitefs/                   # SITES_ROOT path resolution + validation
 │   ├── ports/                    # port range settings + free-port assignment
-│   ├── proxy/                    # Caddy admin API client
+│   ├── portproxy/                # built-in per-site port proxy (Phase 3 blue-green)
 │   └── secrets/                  # AES-256-GCM encryption of secrets at rest
 ├── deploy/                       # systemd units, example docker-compose for MySQL
 ├── PLANNING.md
@@ -479,7 +517,15 @@ equivalent to root on the host, so it is treated as a high-value target.
   remote access). Never exposed directly to the internet.
 - Webhook receiver runs on a **separate listener/port** that serves only
   `POST /hooks/{siteId}`, so it can be exposed without exposing the dashboard.
-- HTTPS everywhere (Caddy or built-in TLS), HSTS enabled, TLS 1.2+ only.
+- Dashboard served over HTTPS (built-in TLS with the owner's certificate, TLS 1.2+,
+  HSTS), or behind the owner's reverse proxy.
+- If behind a reverse proxy: `X-Forwarded-For` is trusted **only** from the IPs listed
+  in `AUTOHOSTER_TRUSTED_PROXIES`; otherwise rate limiting and the audit log could be
+  fooled with a forged client IP.
+- Host firewall (nftables/ufw) on the AutoHoster machine: the site port range accepts
+  connections only from the owner's reverse proxy; dashboard port only from LAN/VPN;
+  MySQL not reachable from outside. Docker bypasses ufw for published ports, so site
+  containers publish on `127.0.0.1` or rules go in Docker's `DOCKER-USER` chain.
 
 ### 9.2 Authentication & sessions
 - argon2id password hashing (64 MiB memory, 3 iterations, 4 threads, 16-byte salt).
@@ -510,7 +556,7 @@ equivalent to root on the host, so it is treated as a high-value target.
 - Repo URL: only `https://` and `ssh://` / `git@` forms; no `file://`, `ext::` or local paths.
 - `folder_name`: strict regex + `filepath.Rel` containment check (see §3).
 - Ports: always inside the configured port range, unique, never a deny-listed port
-  (AutoHoster's own ports, MySQL, Caddy) — see §4.4.
+  (AutoHoster's own ports, MySQL, SSH, 80/443) — see §4.4.
 - Branch names validated with `git check-ref-format`.
 
 ### 9.5 Command execution
@@ -554,7 +600,7 @@ equivalent to root on the host, so it is treated as a high-value target.
 - [ ] MySQL connection (TLS), goose migrations, sqlc setup
 - [ ] Security baseline: login with argon2id + mandatory TOTP, sessions, CSRF, CSP,
       security headers, rate limiting, audit log
-- [ ] `SITES_ROOT` config + safe folder handling
+- [ ] `SITES_ROOT` config + safe folder handling + NAS mount check (marker file)
 - [ ] Settings page: port range stored in MySQL
 - [ ] Add/edit/delete site (repo URL, branch, folder, Dockerfile runtime) with automatic
       port assignment from the range
@@ -572,7 +618,7 @@ equivalent to root on the host, so it is treated as a high-value target.
 - [ ] Metrics sampling (CPU, memory, network in Gbps, health latency) + sparklines
 
 ### Phase 3 — Zero Downtime
-- [ ] Caddy integration (domains, automatic HTTPS)
+- [ ] Built-in port proxy per site (stable public port, internal container ports)
 - [ ] Health checks + blue-green switch
 - [ ] One-click rollback to previous image
 
@@ -588,9 +634,8 @@ equivalent to root on the host, so it is treated as a high-value target.
 
 ## 11. Open Questions
 
-- Does AutoHoster run directly on the NAS, or on another machine with the NAS mounted
-  (NFS or SMB)?
-- Are sites reached by port only (`http://nas:8100`) or also by domain name?
+- Which NAS (Synology, TrueNAS, Unraid, …)? This decides how the NFS export and
+  UID mapping are set up.
 - Git hosts to support: GitHub only, or also GitLab / Gitea?
 - Will the webhook port be reachable from the internet, or LAN/VPN only (polling only)?
 - Single server only for now, or multi-host early?
