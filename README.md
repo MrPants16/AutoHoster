@@ -7,7 +7,7 @@ up to date when the repository changes.
 
 > **Status: early development.** The design is in [`PLANNING.md`](PLANNING.md), the HTTP API in
 > [`backend/ROUTES.md`](backend/ROUTES.md) and the build steps in
-> [`ROADMAP.md`](ROADMAP.md). Building has started: Steps 0 (project setup) and 1 (CLI & `.env` settings) are done.
+> [`ROADMAP.md`](ROADMAP.md). Building has started: Steps 0 (project setup), 1 (CLI & `.env` settings) and 2 (database) are done.
 
 ---
 
@@ -82,7 +82,8 @@ Security is a core requirement, since the dashboard controls containers:
   protection, strict Content Security Policy.
 - Every site route checks ownership; other people's sites answer `404`, admins
   included.
-- Admin role only settable in MySQL, enforced by MySQL column privileges.
+- Admin role only settable in MySQL (a row in the `admins` table), enforced by MySQL
+  privileges: AutoHoster's own database account can only read that table.
 - Secrets (deploy keys, env vars, 2FA secrets) encrypted at rest.
 - Sites isolated in their own containers, with user-namespace remapping, dropped
   capabilities, resource limits and an egress firewall.
@@ -100,7 +101,7 @@ Details: [`PLANNING.md` §9](PLANNING.md#9-security).
 AutoHoster/
 ├── backend/            # Go module: cmd/autohoster, internal/* packages, tests
 │   └── ROUTES.md       # every HTTP route with inputs and responses
-├── deploy/             # systemd units, MySQL grants, dev MySQL (compose)
+├── deploy/             # systemd units, MySQL setup guide, dev MySQL (compose)
 ├── .env.example        # every setting; copy to .env
 ├── Makefile            # build, test, lint, vuln, dev database
 ├── PLANNING.md         # full design document
@@ -145,9 +146,12 @@ Needs Go (the right version is downloaded automatically from `backend/go.mod`), 
 and Docker for the dev database.
 
 ```sh
-cp .env.example .env && chmod 600 .env   # then fill in the values
+cp .env.example .env && chmod 600 .env   # then fill in the values (dev: AUTOHOSTER_DB_TLS=skip-verify)
 make check                               # lint, tests, vulnerability check, build
 make dev-db-up                           # local MySQL on 127.0.0.1 (dev only)
+make dev-db-accounts                     # database + AutoHoster's two MySQL accounts
+./bin/autohoster migrate                 # create the tables
+make test-integration                    # database tests against a throwaway MySQL (Docker)
 ./bin/autohoster serve                   # checks .env and prints the settings summary
 ```
 

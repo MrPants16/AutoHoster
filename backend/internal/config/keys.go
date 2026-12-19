@@ -76,7 +76,11 @@ var commandKeys map[Command][]string = map[Command][]string{
 		KeyMasterKey, KeySitesRoot, KeyDataRoot, KeyDockerHost, KeyLogLevel, KeyLogFormat,
 	},
 	CommandMigrate: {
-		KeyDBHost, KeyDBPort, KeyDBName, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS, KeyDBTLSCAFile,
+		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS, KeyDBTLSCAFile,
+		KeyLogLevel, KeyLogFormat,
+	},
+	CommandAccountsSQL: {
+		KeyDBName, KeyDBUser, KeyDBPassword, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS,
 		KeyLogLevel, KeyLogFormat,
 	},
 	CommandInviteCreate: {

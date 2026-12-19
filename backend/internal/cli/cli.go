@@ -3,17 +3,20 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"runtime"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/mrpants16/autohoster/backend/internal/config"
+	"github.com/mrpants16/autohoster/backend/internal/db"
 )
 
 // version is set at build time with -ldflags "-X …/internal/cli.version=…".
@@ -48,7 +51,10 @@ Usage:
 Commands:
   serve           Run the dashboard (has no Docker access)
   executor        Run the job executor (the only process with Docker access)
-  migrate         Apply database migrations
+  accounts-sql    Print the SQL that creates the MySQL database and accounts
+                  (run once: autohoster accounts-sql | sudo mysql)
+  migrate         Create or update the tables and the runtime account's grants
+  migrate status  List the migrations and whether they are applied
   invite create   Create an invite link (--label NAME [--expires 168h])
   backup          Write an encrypted backup
   version         Print the version
@@ -102,8 +108,10 @@ func Run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer,
 		return application.runServe(ctx, commandArgs)
 	case "executor":
 		return application.runExecutor(ctx, commandArgs)
+	case "accounts-sql":
+		return application.runAccountsSQL(commandArgs)
 	case "migrate":
-		return application.runMigrate(commandArgs)
+		return application.runMigrate(ctx, commandArgs)
 	case "invite":
 		return application.runInvite(commandArgs)
 	case "backup":
@@ -229,12 +237,138 @@ func (a *app) runExecutor(ctx context.Context, args []string) int {
 	return exitOK
 }
 
-// runMigrate applies database migrations (ROADMAP Step 2).
-func (a *app) runMigrate(args []string) int {
-	if !a.parseNoFlags("migrate", args) {
+// defaultClientHost is the host part of the MySQL accounts: AutoHoster
+// connects from the same machine over TCP.
+const defaultClientHost string = "127.0.0.1"
+
+// runAccountsSQL prints the statements that create the database and both
+// MySQL accounts, for a MySQL administrator to run.
+func (a *app) runAccountsSQL(args []string) int {
+	var flags *flag.FlagSet = flag.NewFlagSet("accounts-sql", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var clientHost string
+	flags.StringVar(&clientHost, "client-host", defaultClientHost,
+		"where AutoHoster connects from, as MySQL sees it (an IP, or % for anywhere)")
+	var err error = flags.Parse(args)
+	if err != nil {
+		return a.usageError("accounts-sql: " + err.Error())
+	}
+	if flags.NArg() > 0 {
+		return a.usageError(fmt.Sprintf("accounts-sql: unexpected argument %q", flags.Arg(0)))
+	}
+	if isTerminal(a.stdout) {
+		_, _ = fmt.Fprintln(a.stderr, "autohoster: accounts-sql prints the database passwords, so it won't write to the screen.\n"+
+			"Pipe it into MySQL:  autohoster accounts-sql | sudo mysql\n"+
+			"or save it to review: autohoster accounts-sql > accounts.sql && chmod 600 accounts.sql")
 		return exitUsage
 	}
-	return a.notBuiltYet(config.CommandMigrate, "migrations", 2)
+
+	var settings config.Config
+	var code int
+	var ok bool
+	settings, _, code, ok = a.loadConfig(config.CommandAccountsSQL)
+	if !ok {
+		return code
+	}
+	var statements []string
+	statements, err = db.AccountsSQL(db.AccountsParams{
+		DatabaseName:    settings.Database.Name,
+		RuntimeUser:     settings.Database.User,
+		RuntimePassword: string(settings.Database.Password.Reveal()),
+		MigrateUser:     settings.Database.MigrateUser,
+		MigratePassword: string(settings.Database.MigratePassword.Reveal()),
+		ClientHost:      clientHost,
+		RequireTLS:      settings.Database.TLS != config.TLSOff,
+	})
+	if err != nil {
+		_, _ = fmt.Fprintf(a.stderr, "autohoster: %v\n", err)
+		return exitConfig
+	}
+	_, _ = fmt.Fprint(a.stdout, db.FormatAccountsSQL(statements, settings.Database.Name))
+	return exitOK
+}
+
+// runMigrate applies the migrations ("migrate" or "migrate up") or lists
+// them ("migrate status"), using the migrate account.
+func (a *app) runMigrate(ctx context.Context, args []string) int {
+	var action string = "up"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+		args = args[1:]
+	}
+	if action != "up" && action != "status" {
+		return a.usageError(fmt.Sprintf("migrate: unknown action %q (use up or status)", action))
+	}
+	if !a.parseNoFlags("migrate "+action, args) {
+		return exitUsage
+	}
+
+	var settings config.Config
+	var logger *slog.Logger
+	var code int
+	var ok bool
+	settings, logger, code, ok = a.loadConfig(config.CommandMigrate)
+	if !ok {
+		return code
+	}
+	var database *sql.DB
+	var err error
+	database, err = db.Open(ctx, settings.Database, db.AccountMigrate)
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	defer func() { _ = database.Close() }()
+
+	if action == "status" {
+		var states []db.MigrationState
+		states, err = db.Status(ctx, database)
+		if err != nil {
+			logger.Error(err.Error())
+			return exitError
+		}
+		for _, state := range states {
+			var mark string = "pending"
+			if state.Applied {
+				mark = "applied"
+			}
+			_, _ = fmt.Fprintf(a.stdout, "%05d  %-8s %s\n", state.Version, mark, state.File)
+		}
+		return exitOK
+	}
+
+	var results []db.MigrationResult
+	results, err = db.Migrate(ctx, database, settings.Database.Name, settings.Database.User, logger)
+	for _, result := range results {
+		logger.Info("migration applied", slog.Int64("version", result.Version), slog.String("file", result.File))
+	}
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	var latest int64
+	latest, err = db.LatestVersion()
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	logger.Info("database is up to date", slog.Int64("version", latest), slog.Int("appliedNow", len(results)),
+		slog.String("runtimeAccount", settings.Database.User))
+	return exitOK
+}
+
+// isTerminal reports whether a writer is an interactive terminal.
+func isTerminal(writer io.Writer) bool {
+	var file *os.File
+	var ok bool
+	file, ok = writer.(*os.File)
+	if !ok {
+		return false
+	}
+	var info os.FileInfo
+	var err error
+	info, err = file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // runInvite handles "invite create" (ROADMAP Step 5).

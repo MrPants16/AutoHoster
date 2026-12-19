@@ -1,0 +1,44 @@
+# sqlc turns the SQL in internal/db/queries into typed Go code in
+# internal/db/store. Run `make generate` after changing queries or migrations,
+# and commit the generated files.
+version: "2"
+sql:
+  - engine: mysql
+    schema: internal/db/migrations
+    queries: internal/db/queries
+    gen:
+      go:
+        package: store
+        out: internal/db/store
+        emit_empty_slices: true
+        emit_enum_valid_method: true
+        emit_all_enum_values: true
+        emit_methods_with_db_argument: false
+        overrides:
+          # Nullable unsigned numbers: the default sql.NullInt16/32/64 types are
+          # signed and can't hold every value (ports go up to 65535). A nil
+          # pointer means NULL.
+          - db_type: smallint
+            unsigned: true
+            nullable: true
+            go_type: { type: uint16, pointer: true }
+          - db_type: int
+            unsigned: true
+            nullable: true
+            go_type: { type: uint32, pointer: true }
+          - db_type: bigint
+            unsigned: true
+            nullable: true
+            go_type: { type: uint64, pointer: true }
+          # Binary data (hashes, encrypted secrets) stays []byte; nil means NULL.
+          - db_type: binary
+            nullable: true
+            go_type: { type: "[]byte" }
+          - db_type: varbinary
+            nullable: true
+            go_type: { type: "[]byte" }
+          - db_type: varbinary
+            go_type: { type: "[]byte" }
+          - db_type: blob
+            nullable: true
+            go_type: { type: "[]byte" }

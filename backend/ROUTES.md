@@ -24,7 +24,7 @@ MySQL (the `jobs` table).
 | `public` | No session needed |
 | `pending` | Half-finished login / sign-up / reset (password step done, 2FA step not yet) |
 | `user` | Logged-in account, any role |
-| `admin` | Logged-in account with `role = 'admin'`. **Anyone else gets `404`**, so admin routes look like they don't exist |
+| `admin` | Logged-in account with a row in the `admins` table (set only by hand in MySQL). **Anyone else gets `404`**, so admin routes look like they don't exist |
 | `reauth` | Also needs a re-authentication within the last 5 minutes (see `POST /reauth`) |
 | `signed` | Webhook HMAC signature, no session |
 

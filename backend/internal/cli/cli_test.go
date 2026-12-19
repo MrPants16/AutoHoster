@@ -75,6 +75,10 @@ func TestUsageErrors(t *testing.T) {
 		{"--unknown-flag", "serve"},
 		{"serve", "extra"},
 		{"migrate", "--force"},
+		{"migrate", "sideways"},
+		{"migrate", "status", "extra"},
+		{"accounts-sql", "extra"},
+		{"accounts-sql", "--nope"},
 		{"invite"},
 		{"invite", "delete"},
 		{"invite", "create"},
@@ -146,7 +150,6 @@ func TestExecutorStopsOnSignal(t *testing.T) {
 func TestNotBuiltYetCommandsFail(t *testing.T) {
 	var ctx context.Context = context.Background()
 	var cases [][]string = [][]string{
-		{"migrate"},
 		{"invite", "create", "--label", "Sam"},
 		{"backup"},
 	}
@@ -177,5 +180,48 @@ func TestEnvFileIsRead(t *testing.T) {
 	}
 	if !strings.Contains(result.stderr, `"msg":"settings loaded"`) {
 		t.Errorf("expected JSON logs from the file setting, got %q", result.stderr)
+	}
+}
+
+func TestMigrateFailsWithoutDatabase(t *testing.T) {
+	// Port 1 is closed, so the connection is refused at once.
+	var environ []string = append(validEnviron(t), "AUTOHOSTER_DB_PORT=1", "AUTOHOSTER_DB_TLS=off")
+	var result runResult = runCLI(context.Background(), environ, "--env-file", noEnvFile, "migrate")
+	if result.code != exitError || !strings.Contains(result.stderr, "connect to MySQL") {
+		t.Errorf("code %d, stderr %q", result.code, result.stderr)
+	}
+	if strings.Contains(result.stderr, "migrate-password-123456") {
+		t.Error("error output leaks the password")
+	}
+}
+
+func TestAccountsSQL(t *testing.T) {
+	var environ []string = validEnviron(t)
+	var result runResult = runCLI(context.Background(), environ, "--env-file", noEnvFile, "accounts-sql", "--client-host", "%")
+	if result.code != exitOK {
+		t.Fatalf("code %d, stderr %q", result.code, result.stderr)
+	}
+	for _, want := range []string{
+		"CREATE DATABASE IF NOT EXISTS `autohoster`",
+		"CREATE USER IF NOT EXISTS 'autohoster_migrate'@'%' IDENTIFIED BY 'migrate-password-123456' REQUIRE SSL;",
+		"ALTER USER 'autohoster'@'%' IDENTIFIED BY 'runtime-password-123456' REQUIRE SSL;",
+		"WITH GRANT OPTION;",
+	} {
+		if !strings.Contains(result.stdout, want) {
+			t.Errorf("missing %q in:\n%s", want, result.stdout)
+		}
+	}
+	if strings.Contains(result.stderr, "password-123456") {
+		t.Error("stderr (the log) leaks a password")
+	}
+
+	result = runCLI(context.Background(), append(environ, "AUTOHOSTER_DB_TLS=off"), "--env-file", noEnvFile, "accounts-sql")
+	if !strings.Contains(result.stdout, "@'127.0.0.1' IDENTIFIED BY 'runtime-password-123456' REQUIRE NONE;") {
+		t.Errorf("expected REQUIRE NONE and the default host, got:\n%s", result.stdout)
+	}
+
+	result = runCLI(context.Background(), append(environ, "AUTOHOSTER_DB_PASSWORD=it's-a-long-password"), "--env-file", noEnvFile, "accounts-sql")
+	if result.code != exitConfig || result.stdout != "" {
+		t.Errorf("a password with a quote must be refused: code %d, stdout %q", result.code, result.stdout)
 	}
 }

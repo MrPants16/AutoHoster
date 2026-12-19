@@ -28,6 +28,7 @@ const (
 	CommandServe        Command = "serve"
 	CommandExecutor     Command = "executor"
 	CommandMigrate      Command = "migrate"
+	CommandAccountsSQL  Command = "accounts-sql"
 	CommandInviteCreate Command = "invite create"
 	CommandBackup       Command = "backup"
 )
@@ -315,7 +316,7 @@ func (c Config) Validate(command Command) ([]string, error) {
 			problems = append(problems, Problem{Key: key, Message: err.Error()})
 		}
 	}
-	var usesRuntimeDB bool = command != CommandMigrate
+	var usesRuntimeDB bool = command != CommandMigrate && command != CommandAccountsSQL
 
 	switch command {
 	case CommandServe:
@@ -337,6 +338,9 @@ func (c Config) Validate(command Command) ([]string, error) {
 		if len(c.Database.MigratePassword.Reveal()) > 0 && len(c.Database.MigratePassword.Reveal()) < minPasswordLength {
 			warnings = append(warnings, fmt.Sprintf("%s is shorter than %d characters", KeyDBMigratePassword, minPasswordLength))
 		}
+	case CommandAccountsSQL:
+		require(KeyDBPassword, c.Database.Password.IsSet())
+		require(KeyDBMigratePassword, c.Database.MigratePassword.IsSet())
 	case CommandInviteCreate:
 		require(KeyBaseURL, c.BaseURL != "")
 	case CommandBackup:

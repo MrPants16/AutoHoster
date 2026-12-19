@@ -87,20 +87,34 @@ cleanly; invalid config fails with a readable message.
 `invite create` and `backup` check their settings, then exit with `1` ("not built yet"),
 so no script mistakes them for success.
 
-### Step 2 — Database
+### Step 2 — Database ✔
 **Goal:** the full Phase 1 schema, with the MySQL-level protections in place. (§7)
 
-- [ ] `deploy/mysql/accounts.sql`: `autohoster_migrate` and `autohoster` accounts,
-      column-level grants (no write access to `users.role`)
-- [ ] goose migrations: `users`, `invites`, `settings`, `sessions`, `sites`,
-      `deployments`, `jobs`, `deploy_logs`, `site_metrics`, `audit_log`,
-      admin-delete trigger, `CHECK` constraints
-- [ ] sqlc queries + generated Go code; DB connection with TLS
-- [ ] Integration test harness against real MySQL
-- [ ] Tests: migrations up/down; runtime account **cannot** `INSERT`/`UPDATE` `role`;
-      deleting an admin row fails
+- [x] `autohoster accounts-sql | sudo mysql`: creates the database plus the
+      `autohoster_migrate` and `autohoster` accounts (`REQUIRE SSL`), passwords from
+      `.env`. Replaces the planned static `accounts.sql`, because the passwords and the
+      host part have to come from `.env` (setup steps in `deploy/mysql/README.md`)
+- [x] goose migrations (`internal/db/migrations/`, built into the binary): `users`,
+      `admins`, `invites`, `sessions`, `settings`, `sites`, `deployments`, `jobs`,
+      `deploy_logs`, `site_metrics`, `audit_log`, `CHECK` constraints
+- [x] **Changed:** admin rights are a row in an `admins` table instead of a `users.role`
+      column with a delete trigger. MySQL (binary logging is on by default) only lets
+      `SUPER` accounts create triggers. The runtime account can only read `admins`, and
+      its foreign key stops an admin's account from being deleted. Same protection, no `SUPER`
+- [x] `autohoster migrate` / `migrate status`: applies migrations, then gives the runtime
+      account its per-table grants (`internal/db/grants.go`)
+- [x] sqlc queries + generated Go code (`internal/db/store`); DB connection with TLS
+      (verify / skip-verify / off), UTC, strict SQL mode, no multi-statements
+- [x] Integration test harness (`test/integration`, `make test-integration`): starts a
+      throwaway MySQL 8.4 container, one database + accounts per test
+- [x] Tests: migrations up, down and up again; every table has a grant; runtime account
+      **can't** write `admins`, change the schema, or change/delete `audit_log`;
+      deleting an admin fails; `CHECK` constraints; another account's site isn't
+      returned; `REQUIRE SSL` refuses unencrypted logins; schema version check
 
 **Done when:** `autohoster migrate` builds the schema from scratch and all DB tests pass.
+*Status:* done. The 14 integration tests pass against MySQL 8.4, and the full flow
+(`accounts-sql` → `migrate` → `migrate status`) works against the dev MySQL.
 
 ### Step 3 — Crypto & security helpers
 **Goal:** small, well-tested building blocks used everywhere else. (§9.2, §9.7)
@@ -140,7 +154,8 @@ so no script mistakes them for success.
 - [ ] Reset links (password + 2FA), `/reset` flow
 - [ ] My account page: change password, reset 2FA, sessions, log out everywhere
 - [ ] Audit log writer + `GET /audit` (own entries)
-- [ ] **Manual step:** promote the first account to admin with SQL
+- [ ] **Manual step:** make the first account admin with SQL (`INSERT INTO admins …`,
+      see `deploy/mysql/README.md`)
 
 **Done when:** invite → register → 2FA → login → logout works end to end; tests cover
 lockout, expired invites, session timeout, CSRF and reset links.

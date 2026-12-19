@@ -1,11 +1,13 @@
 # Local development MySQL only. Never use this in production.
 #
-#   make dev-db-up     start (reads ../../.env through --env-file)
-#   make dev-db-down   stop, keeps the data volume
+#   make dev-db-up         start (reads ../../.env through --env-file)
+#   make dev-db-accounts   create the database and AutoHoster's two accounts
+#   ./bin/autohoster migrate
+#   make dev-db-down       stop, keeps the data volume
 #
 # Needs AUTOHOSTER_DEV_MYSQL_ROOT_PASSWORD in .env. Listens on 127.0.0.1 only.
 # Its TLS certificate is self-signed, so set AUTOHOSTER_DB_TLS=skip-verify in
-# your dev .env. The AutoHoster MySQL accounts are added in Step 2.
+# your dev .env.
 name: autohoster-dev
 
 services:

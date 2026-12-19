@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
-          cache-dependency-path: backend/go.mod
+          cache-dependency-path: backend/go.sum
 
       - name: Lint (golangci-lint + gosec)
         run: make lint
@@ -33,3 +33,22 @@ jobs:
 
       - name: Build
         run: make build
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Generated code is up to date (sqlc)
+        run: make generate-check
+
+      - name: Integration tests (real MySQL in Docker)
+        run: make test-integration

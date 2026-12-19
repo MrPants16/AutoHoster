@@ -589,16 +589,19 @@ env vars, deploy keys, site settings, repo or deployments, and can't edit, rebui
 deploy or delete a user's site.
 
 **The admin role can only be set manually in MySQL.** There is no page, form, API
-endpoint or CLI flag that grants or removes it:
+endpoint or CLI flag that grants or removes it. An account is admin when it has a row in
+the `admins` table:
 ```sql
 -- run by a MySQL administrator, not by AutoHoster
-UPDATE autohoster.users SET role = 'admin' WHERE username = 'alice';
+INSERT INTO autohoster.admins (user_id) SELECT id FROM autohoster.users WHERE username = 'alice';
+-- remove admin rights
+DELETE FROM autohoster.admins WHERE user_id = (SELECT id FROM autohoster.users WHERE username = 'alice');
 ```
-- Enforced in MySQL itself, not only in the code: AutoHoster's runtime MySQL account has
-  **no `INSERT` or `UPDATE` privilege on the `role` column** (column-level grants, §7).
-  Even a bug or SQL injection in AutoHoster can't make anyone admin.
-- The role is read from the database on **every request**, never cached in the session,
-  so a change made in MySQL takes effect immediately.
+- Enforced in MySQL itself, not only in the code: AutoHoster's runtime MySQL account can
+  **only read** the `admins` table (§7). Even a bug or SQL injection in AutoHoster can't
+  make anyone admin, and an admin's account can't be deleted from AutoHoster.
+- Admin rights are read from the database on **every request**, never cached in the
+  session, so a change made in MySQL takes effect immediately.
 - **First admin (bootstrap):** on the server run `autohoster invite create`, which prints
   one invite link. Register with it, then promote that account with the SQL above. The
   CLI can only make invite links, never admins.
@@ -881,171 +884,28 @@ Phase 4, with weaker isolation.
 
 ## 7. Data Model (MySQL)
 
-```sql
-CREATE TABLE users (
-    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    username            VARCHAR(64)    NOT NULL UNIQUE,
-    role                ENUM('user','admin') NOT NULL DEFAULT 'user', -- changed ONLY manually in MySQL
-    status              ENUM('setup','active','disabled') NOT NULL DEFAULT 'setup', -- 'setup' until 2FA is confirmed
-    password_hash       VARCHAR(255)   NULL,          -- argon2id; NULL only while a reset is pending
-    totp_secret         VARBINARY(255) NULL,          -- encrypted; NULL until 2FA is set up
-    reset_token_hash    BINARY(32)     NULL,          -- SHA-256 of one-time reset link token
-    reset_token_expires DATETIME(6)    NULL,
-    invite_id           BIGINT UNSIGNED NULL,         -- invite used to register
-    max_sites           INT UNSIGNED   NOT NULL DEFAULT 0, -- 0 until an admin raises it
-    site_creation_blocked BOOLEAN      NOT NULL DEFAULT FALSE, -- admin: may only manage existing sites
-    failed_logins       INT UNSIGNED   NOT NULL DEFAULT 0,
-    locked_until        DATETIME(6)    NULL,
-    last_login_at       DATETIME(6)    NULL,
-    created_at          DATETIME(6)    NOT NULL
-);
+The schema lives in [`backend/internal/db/migrations/`](backend/internal/db/migrations/)
+(goose SQL files, built into the binary). **Those files are the source of truth**; this
+section summarises them. Queries live in `backend/internal/db/queries/`, and sqlc
+generates typed Go code from them into `backend/internal/db/store/`.
 
-CREATE TABLE invites (
-    id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    token_hash        BINARY(32)     NOT NULL UNIQUE, -- SHA-256; the raw token is only in the link
-    label             VARCHAR(64)    NULL,            -- e.g. "for Sam"
-    created_by        BIGINT UNSIGNED NOT NULL,       -- admin
-    created_at        DATETIME(6)    NOT NULL,
-    expires_at        DATETIME(6)    NOT NULL,
-    used_by           BIGINT UNSIGNED NULL,           -- account that registered with it
-    used_at           DATETIME(6)    NULL,
-    revoked_at        DATETIME(6)    NULL,
-    FOREIGN KEY (created_by) REFERENCES users(id)
-);
+| Table | Holds | Notes |
+|---|---|---|
+| `users` | Accounts: username (unique, case-insensitive), status (`setup` / `active` / `disabled`), argon2id hash, encrypted TOTP secret, reset token hash, site limit (`max_sites`, default `0`), **Block new sites**, login lockout | No role column: admin rights live in `admins` |
+| `admins` | One row per admin account | **Written only by hand in MySQL.** The runtime account can only read it. Its foreign key has no `ON DELETE`, so an admin's `users` row can't be deleted |
+| `invites` | SHA-256 of the invite token, label, creator, expiry, used by/at, revoked at | Raw token exists only in the link |
+| `sessions` | SHA-256 of the session token, CSRF token, IP, user agent, created / last seen | Deleted with the user |
+| `settings` | Single row (`id = 1`): port range | `CHECK`: one row, start ≥ 1024, start ≤ end |
+| `sites` | Owner, name (unique per owner), folder name (unique), repo/branch, site type + JSON settings, host/container port, data mount path, encrypted deploy key / webhook secret / env vars, status, uptime fields | `CHECK`s: owner set unless archived; folder name matches `^[a-z0-9][a-z0-9-]{0,62}$`; repo and branch both set or both empty; auto-deploy only with a repo; host port ≥ 1024. No `ON DELETE` on the owner: sites are archived before their owner is deleted |
+| `deployments` | One build/deploy: commit, trigger, status, image tag, error, times | Deleted with the site |
+| `jobs` | Queue between `serve` and `executor`: action, status, lock, attempts, error | Claimed with `FOR UPDATE SKIP LOCKED` (below) |
+| `deploy_logs` | Build log lines per deployment | Deleted with the deployment |
+| `site_metrics` | CPU, memory, network (Gbps), health check time, every 15 s | Kept 7 days |
+| `audit_log` | Who did what, when, from which IP | Append-only: runtime account can only `SELECT` and `INSERT`. No foreign keys, so entries outlive users and sites |
 
--- Admin accounts can't be deleted by AutoHoster (only by a MySQL administrator,
--- who first sets role back to 'user').
-CREATE TRIGGER users_protect_admin_delete BEFORE DELETE ON users FOR EACH ROW
-    IF OLD.role = 'admin' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'admin accounts are managed in MySQL';
-    END IF;
-
-CREATE TABLE settings (                             -- single row, id = 1
-    id                TINYINT UNSIGNED PRIMARY KEY,
-    port_range_start  SMALLINT UNSIGNED NOT NULL,
-    port_range_end    SMALLINT UNSIGNED NOT NULL,
-    updated_at        DATETIME(6)    NOT NULL,
-    updated_by        BIGINT UNSIGNED NULL,
-    CHECK (id = 1),
-    CHECK (port_range_start >= 1024 AND port_range_start <= port_range_end)
-);
-
-CREATE TABLE sessions (
-    id_hash           BINARY(32)     PRIMARY KEY,     -- SHA-256 of session token; raw token only in cookie
-    user_id           BIGINT UNSIGNED NOT NULL,
-    csrf_token        BINARY(32)     NOT NULL,
-    ip                VARCHAR(45)    NOT NULL,
-    user_agent        VARCHAR(255)   NOT NULL,
-    created_at        DATETIME(6)    NOT NULL,
-    last_seen_at      DATETIME(6)    NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-);
-
-CREATE TABLE sites (
-    id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    owner_id          BIGINT UNSIGNED NULL,           -- the account that owns this site (§4.5); NULL only when archived
-    archived_at       DATETIME(6)    NULL,            -- set when the owner account was deleted
-    archived_owner    VARCHAR(64)    NULL,            -- former owner's username, for the Archived sites page
-    name              VARCHAR(128)   NOT NULL,        -- unique per owner (see UNIQUE below)
-    folder_name       VARCHAR(63)    NOT NULL UNIQUE, -- SITES_ROOT/<folder_name>, unique on the NAS
-    repo_url          VARCHAR(512)   NULL,            -- NULL = no repo, manual files, never auto-updates
-    branch            VARCHAR(255)   NULL,            -- NULL when no repo
-    site_type         ENUM('static','python_gunicorn','python_uvicorn','nodejs',
-                           'php','custom_dockerfile','compose') NOT NULL,
-    type_config       JSON           NOT NULL,        -- per-type settings (§6.1): versions, app entry, commands, web root...
-    run_on            ENUM('docker','systemd','pm2') NOT NULL DEFAULT 'docker',
-    host_port         SMALLINT UNSIGNED NULL UNIQUE,  -- auto-assigned from settings port range; NULL when archived
-    data_mount_path   VARCHAR(255)   NOT NULL DEFAULT '/data', -- where /var/lib/autohoster/data/<id> is mounted
-    data_size_bytes   BIGINT UNSIGNED NULL,           -- measured by the monitor
-    stopped_by_admin  BOOLEAN        NOT NULL DEFAULT FALSE,
-    container_port    SMALLINT UNSIGNED NULL,         -- port the app listens on inside container
-    health_check_path VARCHAR(255)   NOT NULL DEFAULT '/',
-    deploy_key        VARBINARY(4096) NULL,           -- encrypted SSH private key
-    webhook_secret    VARBINARY(255) NULL,            -- encrypted
-    env_vars          BLOB           NULL,            -- encrypted JSON
-    auto_deploy       BOOLEAN        NOT NULL DEFAULT TRUE, -- forced FALSE when repo_url IS NULL
-    poll_interval_sec INT UNSIGNED   NULL,            -- NULL = webhook only
-    status            ENUM('unknown','up','down','deploying','stopped','archived') NOT NULL DEFAULT 'unknown',
-    status_checked_at DATETIME(6)    NULL,
-    container_id      VARCHAR(64)    NULL,
-    started_at        DATETIME(6)    NULL,            -- for uptime
-    restart_count     INT UNSIGNED   NOT NULL DEFAULT 0,
-    deployed_sha      CHAR(40)       NULL,
-    last_deployed_at  DATETIME(6)    NULL,
-    created_at        DATETIME(6)    NOT NULL,
-    updated_at        DATETIME(6)    NOT NULL,
-    FOREIGN KEY (owner_id) REFERENCES users(id),     -- no cascade: sites are archived (owner_id = NULL) before the user row is deleted
-    CHECK (owner_id IS NOT NULL OR archived_at IS NOT NULL),
-    UNIQUE KEY uq_sites_owner_name (owner_id, name),
-    INDEX idx_sites_owner (owner_id)
-);
-
-CREATE TABLE deployments (
-    id           BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    site_id      BIGINT UNSIGNED NOT NULL,
-    commit_sha   CHAR(40)     NULL,                  -- NULL for sites without repo
-    commit_msg   VARCHAR(255) NULL,
-    trigger_type ENUM('webhook','poll','manual','rebuild','rollback') NOT NULL,
-    triggered_by BIGINT UNSIGNED NULL,               -- user id for manual
-    status       ENUM('queued','building','starting','healthy','failed','rolled_back') NOT NULL,
-    artifact_ref VARCHAR(255) NULL,                  -- e.g. image tag site-12:abc123
-    error        TEXT         NULL,
-    started_at   DATETIME(6)  NULL,
-    finished_at  DATETIME(6)  NULL,
-    created_at   DATETIME(6)  NOT NULL,
-    FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE,
-    INDEX idx_deployments_site (site_id, created_at)
-);
-
-CREATE TABLE jobs (
-    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    site_id       BIGINT UNSIGNED NOT NULL,
-    action        ENUM('check','deploy','rebuild','start','stop','restart','rollback') NOT NULL,
-    deployment_id BIGINT UNSIGNED NULL,
-    status        ENUM('pending','running','done','failed') NOT NULL DEFAULT 'pending',
-    locked_by     VARCHAR(128) NULL,                 -- executor id
-    locked_at     DATETIME(6)  NULL,
-    attempts      INT UNSIGNED NOT NULL DEFAULT 0,
-    created_at    DATETIME(6)  NOT NULL,
-    FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE,
-    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE,
-    INDEX idx_jobs_pending (status, created_at)
-);
-
-CREATE TABLE deploy_logs (
-    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    deployment_id BIGINT UNSIGNED NOT NULL,
-    stream        ENUM('stdout','stderr','system') NOT NULL,
-    line          TEXT         NOT NULL,
-    created_at    DATETIME(6)  NOT NULL,
-    FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE,
-    INDEX idx_logs_deployment (deployment_id, id)
-);
-
-CREATE TABLE site_metrics (                         -- sampled every 15 s, kept 7 days
-    site_id       BIGINT UNSIGNED NOT NULL,
-    sampled_at    DATETIME(6)  NOT NULL,
-    cpu_percent   FLOAT        NOT NULL,
-    mem_bytes     BIGINT UNSIGNED NOT NULL,
-    mem_limit     BIGINT UNSIGNED NULL,
-    net_rx_gbps   DOUBLE       NOT NULL,
-    net_tx_gbps   DOUBLE       NOT NULL,
-    health_ms     INT UNSIGNED NULL,
-    PRIMARY KEY (site_id, sampled_at),
-    FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE
-);
-
-CREATE TABLE audit_log (                            -- append-only
-    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    user_id       BIGINT UNSIGNED NULL,
-    action        VARCHAR(64)  NOT NULL,             -- login_ok, login_fail, site_stop, ...
-    site_id       BIGINT UNSIGNED NULL,
-    ip            VARCHAR(45)  NOT NULL,
-    detail        JSON         NULL,                 -- never contains secrets
-    created_at    DATETIME(6)  NOT NULL,
-    INDEX idx_audit_time (created_at)
-);
-```
+All timestamps are UTC (each connection sets `time_zone = '+00:00'`). Connections use
+strict SQL mode (`TRADITIONAL,ONLY_FULL_GROUP_BY`) and never allow several statements in
+one query.
 
 Job claiming (executor):
 
@@ -1060,34 +920,43 @@ UPDATE jobs SET status = 'running', locked_by = ?, locked_at = NOW(6), attempts 
 COMMIT;
 ```
 
-All timestamps are stored in UTC. Only one job per site runs at a time.
+Only one job per site runs at a time.
 
 **MySQL accounts and privileges**
 
 | MySQL account | Used by | Privileges |
 |---|---|---|
-| `autohoster_migrate` | `autohoster migrate` only | DDL (`CREATE`, `ALTER`, `INDEX`, `TRIGGER`, …) on the `autohoster` schema |
-| `autohoster` | `serve` and `executor` at runtime | DML only, and **no write access to `users.role`** |
-| a MySQL administrator (you) | Manual admin promotion | Full; the only one that may change `role` |
+| `autohoster_migrate` | `autohoster migrate` only | `CREATE, ALTER, DROP, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE` on the `autohoster` schema, `WITH GRANT OPTION` (so it can give the runtime account its table privileges) |
+| `autohoster` | `serve` and `executor` | Per table, set by `autohoster migrate` (list in `backend/internal/db/grants.go`): normal `SELECT, INSERT, UPDATE, DELETE` on most tables; **`admins`: `SELECT` only**; **`audit_log`: `SELECT, INSERT` only**; `invites` and `settings`: no `DELETE`; `goose_db_version`: `SELECT` only. No schema changes at all |
+| a MySQL administrator (you) | Setup and admin promotion | Full |
 
-```sql
--- runtime account: every table except users gets normal DML
-GRANT SELECT, INSERT, UPDATE, DELETE ON autohoster.sites        TO 'autohoster'@'localhost';
--- (same for settings, sessions, deployments, jobs, deploy_logs, site_metrics)
-GRANT SELECT, INSERT ON autohoster.audit_log TO 'autohoster'@'localhost';   -- append-only
+Both accounts are created with `REQUIRE SSL` (unless `AUTOHOSTER_DB_TLS=off`), so MySQL
+itself refuses unencrypted logins.
 
--- users table: column-level grants that leave out `role`
-GRANT SELECT, DELETE ON autohoster.users TO 'autohoster'@'localhost';
-GRANT INSERT (username, status, password_hash, totp_secret, invite_id, created_at)
-      ON autohoster.users TO 'autohoster'@'localhost';           -- no role, no max_sites: defaults apply
-GRANT UPDATE (status, password_hash, totp_secret, reset_token_hash, reset_token_expires,
-              max_sites, site_creation_blocked, failed_logins, locked_until, last_login_at)
-      ON autohoster.users TO 'autohoster'@'localhost';
-GRANT SELECT, INSERT, UPDATE ON autohoster.invites TO 'autohoster'@'localhost';
+**Setup (once per server)**
+
+```sh
+autohoster accounts-sql | sudo mysql    # database + both accounts (passwords from .env)
+autohoster migrate                      # tables + the runtime account's grants
+autohoster migrate status               # lists every migration and whether it is applied
 ```
 
-New rows always get `role = 'user'` and `max_sites = 0` from the column defaults; the
-runtime account can't set or change `role` at all.
+`accounts-sql` refuses to print to the screen, because its output contains the
+passwords. Running it again resets both passwords to the ones in `.env`. `migrate` is
+safe to run again: it applies only new migrations and re-applies the grants.
+
+> **Why admins are a table, not a `role` column with a trigger:** MySQL with binary
+> logging (on by default in MySQL 8) only lets accounts with `SUPER` create triggers.
+> Giving the migrate account `SUPER` would be far worse than what the trigger protects
+> against. The `admins` table gives the same protection with plain privileges and a
+> foreign key: the runtime account can't add or remove admins, and can't delete an
+> admin's account.
+
+> **Note on the migrate password:** for now every setting is in one `.env`, so the
+> running dashboard can read the migrate password too. The per-table grants still stop
+> SQL injection in the dashboard from making anyone admin or rewriting the audit log.
+> Later, the migrate password can move out of the dashboard's `.env` (e.g. passed only
+> when running `autohoster migrate`).
 
 ---
 
@@ -1102,13 +971,15 @@ is no separate frontend project. Every route is documented in
 AutoHoster/
 ├── backend/
 │   ├── ROUTES.md                     # every HTTP route: access level, inputs, responses
+│   ├── sqlc.yaml                     # sqlc settings (queries → internal/db/store)
 │   ├── cmd/autohoster/               # main.go: serve, executor, migrate, invite create, backup
 │   ├── internal/
 │   │   ├── cli/                      # subcommands, flags, exit codes
 │   │   ├── config/                   # .env loading + validation, Secret type
-│   │   ├── db/                       # sqlc output, connection setup
-│   │   │   ├── migrations/           # goose SQL migrations
-│   │   │   └── queries/              # .sql files for sqlc
+│   │   ├── db/                       # connection (TLS, UTC, strict mode), migrate, runtime grants, accounts-sql
+│   │   │   ├── migrations/           # goose SQL migrations: the schema's source of truth
+│   │   │   ├── queries/              # .sql files for sqlc
+│   │   │   └── store/                # sqlc-generated Go code (make generate; committed)
 │   │   ├── server/                   # chi router, handlers, middleware
 │   │   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting, reset links
 │   │   ├── authz/                    # roles, loadOwnSite, admin-only middleware
@@ -1136,7 +1007,7 @@ AutoHoster/
 │       └── integration/              # tests against real MySQL + Docker (incl. cross-account 404 tests)
 ├── deploy/
 │   ├── systemd/                      # autohoster-serve, autohoster-executor, backup timer units
-│   ├── mysql/                        # schema accounts + column grants (§7)
+│   ├── mysql/                        # README: one-time MySQL setup (accounts-sql, migrate, admin)
 │   └── dev/                          # compose.yaml for the local dev MySQL (never production)
 ├── .github/workflows/ci.yml          # lint, tests, govulncheck, build
 ├── .env.example                      # every setting, copy to .env (chmod 600)
@@ -1239,8 +1110,8 @@ equivalent to root on the host, so it is treated as a high-value target.
   AES-256-GCM in the application before they reach MySQL; master key outside the
   database (key file `0600` or env var). Secret values are never sent back to the browser.
 - MySQL: separate least-privilege accounts for migrations and runtime (§7), the runtime
-  account can't change `users.role`, TLS connection, bound to localhost/private
-  network, all queries parameterised (sqlc).
+  account can only read `admins` and only append to `audit_log`, `REQUIRE SSL` on both
+  accounts, bound to localhost/private network, all queries parameterised (sqlc).
 - Logs scrubbed of secrets; configurable retention for logs and metrics.
 - Encrypted backups of the database and master key (stored separately).
 
@@ -1317,14 +1188,14 @@ The detailed build order for these phases, with a "Done when" check per step, is
       security headers, rate limiting, audit log
 - [ ] `tokens.css` + `app.css` with all values as CSS variables, plus the CSS lint test (§4.0)
 - [ ] `SITES_ROOT` config + safe folder handling + NAS mount check (marker file)
-- [ ] Accounts & roles (§4.5): `users.role` (MySQL-only), site ownership,
+- [ ] Accounts & roles (§4.5): `admins` table (MySQL-only), site ownership,
       `loadOwnSite` scoping on every route (admins too), cross-account 404 tests
 - [ ] Invite links (admins create / revoke) + invite-only sign-up with mandatory 2FA;
       new accounts start with site limit 0
 - [ ] Accounts page + user profile (admins): site limit, names and ports of the user's
       sites only, reset link, disable / enable, delete with delete-or-transfer
-- [ ] MySQL accounts: separate migrate and runtime accounts, column grants without
-      `role`, admin-delete trigger
+- [x] MySQL accounts: separate migrate and runtime accounts, per-table grants
+      (`admins` read-only, `audit_log` append-only), admins undeletable via foreign key
 - [ ] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
 - [ ] Admin tools on user profile: per-site usage + Start / Stop / Restart, Block new
       sites; delete account → sites stopped and moved to **Archived sites** (files kept),

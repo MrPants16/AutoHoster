@@ -40,12 +40,18 @@ test: ## Run unit tests with the race detector
 	cd $(BACKEND) && go test -race -count=1 ./...
 
 .PHONY: test-integration
-test-integration: ## Run integration tests (needs the dev MySQL, from Step 2)
+test-integration: ## Run integration tests (starts a throwaway MySQL with Docker, or set TEST_MYSQL_ROOT_DSN)
 	cd $(BACKEND) && go test -race -count=1 -tags integration ./test/integration/...
 
 .PHONY: generate
-generate: ## Generate sqlc and templ code (from Steps 2 and 4)
-	@echo "Nothing to generate yet: sqlc arrives in Step 2, templ in Step 4."
+generate: $(SQLC) ## Generate Go code from the SQL queries (sqlc); templ arrives in Step 4
+	cd $(BACKEND) && $(SQLC) generate
+
+.PHONY: generate-check
+generate-check: generate ## Fail if the generated code differs from what is committed
+	@test -z "$$(git status --porcelain -- $(BACKEND)/internal/db/store)" || \
+		{ echo "Generated code is out of date: run make generate and commit internal/db/store"; \
+		  git status --short -- $(BACKEND)/internal/db/store; exit 1; }
 
 .PHONY: lint
 lint: $(GOLANGCI_LINT) ## Run golangci-lint (includes gosec)
@@ -63,11 +69,16 @@ vuln: $(GOVULNCHECK) ## Check dependencies and Go itself for known vulnerabiliti
 check: lint test vuln build ## Everything CI runs
 
 .PHONY: tools
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) ## Install the pinned tools into bin/tools
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(SQLC) ## Install the pinned tools into bin/tools
 
 .PHONY: dev-db-up
 dev-db-up: ## Start the local dev MySQL (reads .env)
 	$(DEV_COMPOSE) up -d --wait
+
+.PHONY: dev-db-accounts
+dev-db-accounts: build ## Create the database and both accounts in the dev MySQL (then: ./bin/autohoster migrate)
+	./bin/autohoster accounts-sql --client-host '%' | \
+		$(DEV_COMPOSE) exec -T mysql sh -c 'MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" exec mysql -uroot'
 
 .PHONY: dev-db-down
 dev-db-down: ## Stop the local dev MySQL (keeps its data)

@@ -2,6 +2,8 @@ version: "2"
 
 run:
   timeout: 5m
+  build-tags:
+    - integration # lint the integration tests too
 
 linters:
   default: standard # errcheck, govet, ineffassign, staticcheck, unused
@@ -47,6 +49,14 @@ linters:
   exclusions:
     presets:
       - std-error-handling
+    rules:
+      # Tests run short queries without request contexts.
+      - path: _test\.go
+        linters:
+          - noctx
+      # The integration harness starts its MySQL container with the docker CLI.
+      - path: test/integration/harness_test\.go
+        text: G204
 
 formatters:
   enable:
