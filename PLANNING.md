@@ -6,7 +6,8 @@ as a Docker container or as a process managed by systemd/PM2 — automatically w
 the repository changes.
 
 **Design goals:** a clean, data-dense dashboard (Portainer-style) and security as a
-first-class requirement, not an afterthought.
+first-class requirement, not an afterthought. Multiple accounts: an admin creates
+accounts, and each user sees and manages only their own sites.
 
 ---
 
@@ -268,6 +269,8 @@ AutoHoster                       12 sites · 10 up · 1 down · 1 deploying    [
   network rx/tx (Gbps), uptime. Optional columns (toggle): site type, branch,
   restart count, health-check latency, folder.
 - Summary bar: total / up / down / deploying.
+- Users see **only their own sites**. Admins see all sites plus an **Owner** column and
+  an owner filter (§4.5).
 - Sort by any column; filter box (by name / status).
 - Clicking a row opens the detail page.
 - Table body refreshes every 5 s: `hx-get="/sites/rows" hx-trigger="every 5s"`.
@@ -472,9 +475,13 @@ Notes
 
 ### 4.3.1 Other pages
 - **Edit site:** same form and checks as above (folder name read-only).
-- **Settings:** port range (start / end), shows how many ports are used / free.
-- **Login** (password + TOTP), **account** (change password, reset 2FA, active sessions).
-- **Audit log:** every login and action, filterable.
+- **Settings** *(admins only)*: port range (start / end), shows how many ports are used / free.
+- **Accounts** *(admins only)*: see §4.5.
+- **Login** (password + TOTP), **My account** for everyone (change password, reset own
+  2FA, active sessions, "log out everywhere").
+- **Audit log:** filterable. Admins see everything; users see only their own logins and
+  actions on their own sites.
+- The top bar shows **Accounts** and **Settings** only to admins.
 
 ### 4.4 Port range & automatic assignment
 
@@ -509,6 +516,82 @@ in MySQL (`settings` table) and every site gets one port from that range.
   those sites and offers **"Reassign to new range"**, which gives each a new port and
   queues a restart (container port mapping changes).
 - Every change is written to the audit log.
+
+### 4.5 Accounts, roles & site ownership
+
+AutoHoster has **multiple accounts**. Every site belongs to exactly one account.
+
+**Roles**
+
+| Role | Can do |
+|---|---|
+| `user` | Create, manage and delete **only their own** sites. Never sees, lists or affects anyone else's sites, files, logs, metrics or activity. |
+| `admin` | Everything a user can, plus: the **Accounts** page, the **Settings** page (port range), **all** sites (with an Owner column), the full audit log. |
+
+- **The admin role can only be set manually in MySQL.** There is no page, form, API
+  endpoint or CLI flag that grants or removes it:
+  ```sql
+  -- run by a MySQL administrator, not by AutoHoster
+  UPDATE autohoster.users SET role = 'admin' WHERE username = 'alice';
+  ```
+- This is enforced in MySQL itself, not only in the code: AutoHoster's runtime MySQL
+  account has **no `INSERT` or `UPDATE` privilege on the `role` column** (column-level
+  grants, §7). Even a bug or SQL injection in AutoHoster can't make anyone admin.
+- The role is read from the database on **every request**, never cached in the session,
+  so a change made in MySQL takes effect immediately.
+- **First admin (bootstrap):** create an account on the server with
+  `autohoster user add <username>` (creates a normal user and prints a one-time setup
+  link), then promote it with the SQL above.
+
+**Accounts page — `GET /admin/accounts` (admins only)**
+
+```
+Accounts                                                            [ + New account ]
+┌──────────┬───────┬────────┬───────┬──────────┬─────────────┬────────────┬─────────────────────────────────────────┐
+│ Username │ Role  │ Status │ Sites │ 2FA      │ Last login  │ Created    │                                         │
+├──────────┼───────┼────────┼───────┼──────────┼─────────────┼────────────┼─────────────────────────────────────────┤
+│ admin    │ admin │ Active │ 3 / — │ ✔ On     │ just now    │ 2026-12-01 │ (admin accounts are managed in MySQL)   │
+│ sam      │ user  │ Active │ 2 / 5 │ ✔ On     │ 2 h ago     │ 2026-12-10 │ [Max sites] [Reset password] [Reset 2FA] [Disable] [Delete] │
+│ jo       │ user  │ Setup  │ 0 / 5 │ — Not set│ never       │ 2026-12-19 │ [New setup link] [Delete]               │
+└──────────┴───────┴────────┴───────┴──────────┴─────────────┴────────────┴─────────────────────────────────────────┘
+```
+
+- **New account:** the admin enters a username and the max number of sites (default 5).
+  AutoHoster creates the account **without a password** and shows a **one-time setup
+  link** (valid 24 h, shown once, only its SHA-256 is stored). The new user opens it,
+  sets their own password and sets up 2FA. The admin never knows the user's password.
+- **Reset password / Reset 2FA:** clears it and issues a new one-time setup link; all of
+  that user's sessions are logged out.
+- **Disable:** the user can't log in and all their sessions end at once. Their sites keep
+  running. **Enable** reverses it.
+- **Delete:** the admin must choose: **delete the user's sites too** (containers stopped,
+  folders removed from the NAS after a typed confirmation) or **transfer them** to another
+  account. A user with sites can't be deleted without that choice.
+- **Max sites:** limit per user, so one user can't use up the shared port range.
+- Admin accounts show no action buttons: they can't be disabled, deleted or reset from
+  the site (that also happens in MySQL), so one compromised admin login can't lock out
+  the others.
+- Sensitive account actions require re-entering the admin's password or TOTP (§9.2).
+- Every account action goes to the audit log.
+
+**How "can't see other people's sites" is enforced**
+- `sites.owner_id` links each site to its owner.
+- Every handler loads a site through one helper,
+  `loadSiteForUser(ctx, siteId)`, which runs `WHERE id = ? AND owner_id = ?` for
+  users (admins: `WHERE id = ?`). There is no other way to load a site in handlers.
+- Someone else's site answers **404 Not Found**, not 403, so users can't even tell it
+  exists.
+- This covers every route: site pages, all buttons, files (list/upload/delete), log
+  streams (SSE), metrics, deployments, rollbacks and the "Check" endpoints of the form.
+- The site list, its summary counts and the activity feed only include the user's own
+  sites. The port-range usage line is shown to admins only.
+- Name checks don't leak other users' sites: project names are unique **per user**.
+  Folder names must be unique on the NAS, but a taken folder name only says
+  "Folder name not available", without saying whose it is.
+- Jobs are created only through `loadSiteForUser`, so a user can never queue a job for a
+  site that isn't theirs.
+- Automated tests: for every route, user B requesting user A's site must get 404 and
+  change nothing.
 
 ---
 
@@ -559,7 +642,7 @@ built-in template, so the repo or uploaded folder doesn't need one.
 | **Node.js** | Express, Next.js, Nuxt, … | Node version (LTS dropdown); install command (`npm ci`); optional build command (`npm run build`); start command (`npm start`) | `node:<ver>-slim`, `NODE_ENV=production`, `PORT=3000` set for the app | 3000 | 1 |
 | **PHP** | Plain PHP, Laravel | PHP version; web root (`public`); run `composer install` (on/off) | `php:<ver>-apache` with DocumentRoot = web root, Apache on 8080 | 8080 | 2 |
 | **Custom Dockerfile** | Anything else | Dockerfile path (`Dockerfile`); container port (from `EXPOSE`, or entered) | The repo's/folder's own Dockerfile | from `EXPOSE` | 1 |
-| **Docker Compose** | Multi-container apps | Compose file (`compose.yaml`); which service + port is the site | `docker compose` | entered | 4 |
+| **Docker Compose** | Multi-container apps (**admins only**, §9.10) | Compose file (`compose.yaml`); which service + port is the site | `docker compose` | entered | 4 |
 
 More types can be added later as templates (Go binary, Ruby/Puma, Java, .NET).
 
@@ -630,14 +713,28 @@ Phase 4, with weaker isolation.
 
 ```sql
 CREATE TABLE users (
-    id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    username          VARCHAR(64)    NOT NULL UNIQUE,
-    password_hash     VARCHAR(255)   NOT NULL,        -- argon2id
-    totp_secret       VARBINARY(255) NOT NULL,        -- encrypted
-    failed_logins     INT UNSIGNED   NOT NULL DEFAULT 0,
-    locked_until      DATETIME(6)    NULL,
-    created_at        DATETIME(6)    NOT NULL
+    id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    username            VARCHAR(64)    NOT NULL UNIQUE,
+    role                ENUM('user','admin') NOT NULL DEFAULT 'user', -- changed ONLY manually in MySQL
+    status              ENUM('setup','active','disabled') NOT NULL DEFAULT 'setup',
+    password_hash       VARCHAR(255)   NULL,          -- argon2id; NULL until setup is done
+    totp_secret         VARBINARY(255) NULL,          -- encrypted; NULL until setup is done
+    setup_token_hash    BINARY(32)     NULL,          -- SHA-256 of one-time setup link token
+    setup_token_expires DATETIME(6)    NULL,
+    max_sites           INT UNSIGNED   NOT NULL DEFAULT 5,
+    failed_logins       INT UNSIGNED   NOT NULL DEFAULT 0,
+    locked_until        DATETIME(6)    NULL,
+    last_login_at       DATETIME(6)    NULL,
+    created_by          BIGINT UNSIGNED NULL,
+    created_at          DATETIME(6)    NOT NULL
 );
+
+-- Admin accounts can't be deleted by AutoHoster (only by a MySQL administrator,
+-- who first sets role back to 'user').
+CREATE TRIGGER users_protect_admin_delete BEFORE DELETE ON users FOR EACH ROW
+    IF OLD.role = 'admin' THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'admin accounts are managed in MySQL';
+    END IF;
 
 CREATE TABLE settings (                             -- single row, id = 1
     id                TINYINT UNSIGNED PRIMARY KEY,
@@ -662,8 +759,9 @@ CREATE TABLE sessions (
 
 CREATE TABLE sites (
     id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    name              VARCHAR(128)   NOT NULL UNIQUE,
-    folder_name       VARCHAR(63)    NOT NULL UNIQUE, -- SITES_ROOT/<folder_name>
+    owner_id          BIGINT UNSIGNED NOT NULL,       -- the account that owns this site (§4.5)
+    name              VARCHAR(128)   NOT NULL,        -- unique per owner (see UNIQUE below)
+    folder_name       VARCHAR(63)    NOT NULL UNIQUE, -- SITES_ROOT/<folder_name>, unique on the NAS
     repo_url          VARCHAR(512)   NULL,            -- NULL = no repo, manual files, never auto-updates
     branch            VARCHAR(255)   NULL,            -- NULL when no repo
     site_type         ENUM('static','python_gunicorn','python_uvicorn','nodejs',
@@ -686,7 +784,10 @@ CREATE TABLE sites (
     deployed_sha      CHAR(40)       NULL,
     last_deployed_at  DATETIME(6)    NULL,
     created_at        DATETIME(6)    NOT NULL,
-    updated_at        DATETIME(6)    NOT NULL
+    updated_at        DATETIME(6)    NOT NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id),     -- no cascade: deleting a user requires delete-or-transfer first
+    UNIQUE KEY uq_sites_owner_name (owner_id, name),
+    INDEX idx_sites_owner (owner_id)
 );
 
 CREATE TABLE deployments (
@@ -771,6 +872,32 @@ COMMIT;
 
 All timestamps are stored in UTC. Only one job per site runs at a time.
 
+**MySQL accounts and privileges**
+
+| MySQL account | Used by | Privileges |
+|---|---|---|
+| `autohoster_migrate` | `autohoster migrate` only | DDL (`CREATE`, `ALTER`, `INDEX`, `TRIGGER`, …) on the `autohoster` schema |
+| `autohoster` | `serve` and `executor` at runtime | DML only, and **no write access to `users.role`** |
+| a MySQL administrator (you) | Manual admin promotion | Full; the only one that may change `role` |
+
+```sql
+-- runtime account: every table except users gets normal DML
+GRANT SELECT, INSERT, UPDATE, DELETE ON autohoster.sites        TO 'autohoster'@'localhost';
+-- (same for settings, sessions, deployments, jobs, deploy_logs, site_metrics)
+GRANT SELECT, INSERT ON autohoster.audit_log TO 'autohoster'@'localhost';   -- append-only
+
+-- users table: column-level grants that leave out `role`
+GRANT SELECT, DELETE ON autohoster.users TO 'autohoster'@'localhost';
+GRANT INSERT (username, status, setup_token_hash, setup_token_expires, max_sites, created_by, created_at)
+      ON autohoster.users TO 'autohoster'@'localhost';
+GRANT UPDATE (status, password_hash, totp_secret, setup_token_hash, setup_token_expires,
+              max_sites, failed_logins, locked_until, last_login_at)
+      ON autohoster.users TO 'autohoster'@'localhost';
+```
+
+New rows always get `role = 'user'` from the column default; the runtime account can't
+set or change it.
+
 ---
 
 ## 8. Project Layout (proposed)
@@ -784,7 +911,9 @@ AutoHoster/
 │   │   ├── migrations/           # goose SQL migrations
 │   │   └── queries/              # .sql files for sqlc
 │   ├── server/                   # chi router, handlers, middleware
-│   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting
+│   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting, setup links
+│   ├── authz/                    # roles, loadSiteForUser, admin-only middleware
+│   ├── accounts/                 # accounts page logic (create, disable, delete/transfer)
 │   ├── audit/                    # audit log writer
 │   ├── web/                      # templ components (.templ), SVG sparklines
 │   │   └── static/               # htmx.min.js, htmx-sse.js, tokens.css (variables), app.css (rules)
@@ -881,7 +1010,8 @@ equivalent to root on the host, so it is treated as a high-value target.
 - Secrets (deploy keys, webhook secrets, TOTP secrets, env vars) encrypted with
   AES-256-GCM in the application before they reach MySQL; master key outside the
   database (key file `0600` or env var). Secret values are never sent back to the browser.
-- MySQL: dedicated least-privilege user, TLS connection, bound to localhost/private
+- MySQL: separate least-privilege accounts for migrations and runtime (§7), the runtime
+  account can't change `users.role`, TLS connection, bound to localhost/private
   network, all queries parameterised (sqlc).
 - Logs scrubbed of secrets; configurable retention for logs and metrics.
 - Encrypted backups of the database and master key (stored separately).
@@ -924,6 +1054,27 @@ equivalent to root on the host, so it is treated as a high-value target.
   folders can't be changed by hand.
 - Optional later: `.zip` upload with zip-slip, zip-bomb and file-count checks.
 
+### 9.10 Multi-user isolation
+Other users are now partly untrusted: they can run their own code (build commands,
+Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
+- **Docker user-namespace remapping** (`userns-remap`): root inside a container is an
+  unprivileged user on the host. Optionally **gVisor** (`runsc`) as the container runtime
+  for extra kernel isolation.
+- Containers **never mount the NAS**. A build only gets its own site folder as build
+  context, so one user's build can't read another user's files.
+- **Egress firewall** (`DOCKER-USER` chain): site containers can't reach the AutoHoster
+  dashboard, MySQL, the Docker socket proxy, the NAS, or other sites' internal ports.
+  Outbound internet is allowed (needed for `pip`/`npm` installs) and can be limited
+  per site later.
+- **Resource limits set by the admin**, not the user: default per-site CPU / memory /
+  PID limits and max sites per user. Users can't raise them.
+- **Docker Compose is admin-only** (or strictly validated): a compose file could ask for
+  `privileged`, host mounts, host network, `cap_add` or devices. User compose files are
+  rejected if they contain any of those.
+- Image names include the site id (`site-{id}:…`); containers of different users never
+  share networks or volumes.
+- Users can't see other users' container names, ports in use or logs anywhere in the UI.
+
 ---
 
 ## 10. Phases / Milestones
@@ -935,7 +1086,14 @@ equivalent to root on the host, so it is treated as a high-value target.
       security headers, rate limiting, audit log
 - [ ] `tokens.css` + `app.css` with all values as CSS variables, plus the CSS lint test (§4.0)
 - [ ] `SITES_ROOT` config + safe folder handling + NAS mount check (marker file)
-- [ ] Settings page: port range stored in MySQL
+- [ ] Accounts & roles (§4.5): `users.role` (MySQL-only), site ownership,
+      `loadSiteForUser` scoping on every route, cross-user 404 tests
+- [ ] Accounts page (admins): new account with one-time setup link, max sites,
+      reset password / 2FA, disable / enable, delete with delete-or-transfer of sites
+- [ ] MySQL accounts: separate migrate and runtime accounts, column grants without
+      `role`, admin-delete trigger
+- [ ] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
+- [ ] Settings page (admins): port range stored in MySQL
 - [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port,
       site type dropdown with per-type settings; live + server-side checks, confirm step,
       then first deploy (§4.3)
@@ -969,10 +1127,10 @@ equivalent to root on the host, so it is treated as a high-value target.
 - [ ] Optional "run on host" (`systemd` / `pm2`) for Python and Node.js sites
 - [ ] More site types as templates (Go, Ruby, Java, .NET)
 
-### Phase 5 — Multi-Host & Users
+### Phase 5 — Multi-Host
 - [ ] Executor as remote agent (outbound connection to server, mutual TLS)
 - [ ] Assign sites to hosts
-- [ ] Multiple users with roles (admin / viewer)
+- [ ] Optional: gVisor runtime for user sites
 
 ---
 
