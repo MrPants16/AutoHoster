@@ -14,7 +14,7 @@ first-class requirement, not an afterthought.
 
 | Layer | Choice | Notes |
 |---|---|---|
-| Backend | **Go** | Control plane (HTTP server) + executor (deploy worker) |
+| Backend | **Go 1.24+** | Control plane (HTTP server) + executor (deploy worker); 1.24+ for `os.Root` |
 | Database | **MySQL 8.0+** | 8.0+ needed for `SELECT … FOR UPDATE SKIP LOCKED` (job queue) |
 | Frontend | **HTMX** | Server-rendered HTML from Go, no SPA |
 | Templates | `templ` (typed Go templates) | Fallback: standard `html/template` |
@@ -234,6 +234,70 @@ For sites without a repository, the Repository line reads
 Environment variables are shown by **name only**; values are never sent to the browser
 after being saved (edit = overwrite).
 
+### 4.2.1 Files panel (sites without a repository only)
+
+Sites without a repo get a **Files** panel on their detail page: upload a folder or
+files straight from the browser, and see a table of everything in the site's folder with
+a delete button per row. Files are **never opened, previewed, downloaded or edited**,
+only listed by name.
+
+```
+Files                                       [ Upload folder ]  [ Upload files ]
+  Mode: (•) Merge — add / overwrite   ( ) Replace all — folder will match the upload
+  [x] Put folder contents in site root (strip "mysite/")   [ ] Rebuild after upload
+┌───────────────────────────────────┬──────────────────────┬──────────┐
+│ Name                              │ Last uploaded        │          │
+├───────────────────────────────────┼──────────────────────┼──────────┤
+│ css/                              │ 2026-12-19 10:12 UTC │ [Delete] │
+│     style.css                     │ 2026-12-19 10:12 UTC │ [Delete] │
+│ img/                              │ 2026-12-18 17:40 UTC │ [Delete] │
+│     logo.png                      │ 2026-12-18 17:40 UTC │ [Delete] │
+│ Dockerfile                        │ 2026-12-19 10:12 UTC │ [Delete] │
+│ index.html                        │ 2026-12-19 10:12 UTC │ [Delete] │
+└───────────────────────────────────┴──────────────────────┴──────────┘
+⚠ Files changed since last build (10:05 UTC) — [ Rebuild ]
+```
+
+**Table ("file map")**
+- Plain HTML table: folders first, then files, alphabetical. Contents are indented under
+  their folder, and the full relative path is shown in a `title` tooltip.
+- Columns: **Name**, **Last uploaded** (the file's modification time, set when it was
+  uploaded; for folders, the newest file inside), **Delete**.
+- Read with `Lstat` only, so file contents are never read. Symlinks are shown as
+  `name → (link)` and never followed.
+- AutoHoster's own temp files (`.autohoster-*`) are hidden.
+- Paginated past 1 000 rows.
+
+**Uploading**
+- **Upload folder** uses `<input type="file" webkitdirectory multiple>`, which all
+  current browsers support. **Upload files** uses `<input type="file" multiple>`.
+  Relative paths come from each file's `webkitRelativePath`.
+- Upload progress is shown with HTMX's `htmx:xhr:progress` event.
+- **Merge** (default): new files are added, files with the same path are overwritten,
+  nothing else is touched.
+- **Replace all** (asks for confirmation): the upload goes into a staging folder
+  `.autohoster-staging-<id>` first. Only when the whole upload has succeeded is it
+  swapped in place of the old contents. A failed or cancelled upload never leaves the
+  site half-replaced.
+- Uploading does **not** rebuild automatically unless "Rebuild after upload" is ticked.
+  The panel shows a "Files changed since last build" warning with a Rebuild button.
+
+**Deleting**
+- Each row has **[Delete]** (`hx-post`, `hx-confirm`; HTMX removes the row on success).
+- Deleting a folder deletes everything inside it. The confirmation says how much:
+  "Delete folder css/ and its 12 files?"
+- The site's root folder itself can't be deleted here (use Delete site).
+
+**Endpoints** (all require login + CSRF, and refuse sites that have a repo)
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/sites/{id}/files` | File table (HTMX partial) |
+| `POST` | `/sites/{id}/files` | Upload (multipart, streamed) |
+| `POST` | `/sites/{id}/files/delete` | Delete a file or folder (path in form body) |
+
+Security rules for uploads and deletes are in §9.9.
+
 ### 4.3 Host a new site — `GET /sites/new`
 
 ```
@@ -279,12 +343,14 @@ Port              [                                  ]  ✔ empty → next free 
 
 **Sites without a repository**
 - Leaving the Repository URL empty creates a site that runs from whatever files are in
-  its folder on the NAS (copied there by you).
+  its folder on the NAS: **uploaded through the Files panel** (§4.2.1) or copied there
+  directly.
 - **No auto-update:** no webhook, no poller, `auto_deploy` is forced off, and the
   **Check for update** button is replaced by **Rebuild** (build again from the current
   folder contents, then restart).
 - If the folder is empty, the site stays `Unknown` and the detail page says:
-  "No files yet. Copy your site into /mnt/nas/hosted/<folder>, then press Rebuild."
+  "No files yet. Upload your site below (or copy it into /mnt/nas/hosted/<folder>),
+  then press Rebuild."
 - "Last update" shows the time of the last build; the Commit column shows `local`.
 - A repository can be added later in **Edit site**. Because the folder's files will be
   replaced by the repo's contents, this needs an explicit confirmation.
@@ -566,6 +632,7 @@ AutoHoster/
 │   ├── runtime/                  # RuntimeAdapter + dockerfile/compose/systemd/pm2
 │   ├── gitops/                   # clone/fetch with deploy keys
 │   ├── sitefs/                   # SITES_ROOT path resolution + validation
+│   ├── sitefiles/                # uploads, file map listing, deletes (os.Root)
 │   ├── ports/                    # port range settings + free-port assignment
 │   ├── portproxy/                # built-in per-site port proxy (Phase 3 blue-green)
 │   └── secrets/                  # AES-256-GCM encryption of secrets at rest
@@ -660,6 +727,38 @@ equivalent to root on the host, so it is treated as a high-value target.
 - `govulncheck` and `gosec` in CI; static assets vendored with checked hashes.
 - No telemetry, no external CDNs or fonts, no outbound calls except to git hosts.
 
+### 9.9 File uploads & deletes (sites without repo)
+- **Traversal-proof file access:** every read/write/delete goes through Go's `os.Root`
+  (Go 1.24+), opened at the site's folder. It refuses any path that would leave the
+  folder, including via `..` or symlinks. On top of that, paths are validated:
+  - relative only, no leading `/`, no `\`, no NUL or control characters, no `.` / `..`
+    segments;
+  - each segment ≤ 255 bytes, made of letters, digits, space and `. _ - ( ) +`;
+  - total path ≤ 1 024 bytes, depth ≤ 16;
+  - names starting with `.autohoster-` are reserved.
+- **Never trust the browser:** file names, paths, sizes and MIME types sent by the
+  browser are all re-checked server-side. Content type is not used for anything.
+- **Limits:** per file (default 100 MiB), per upload (default 1 GiB), files per upload
+  (default 5 000), enforced with `http.MaxBytesReader`. Uploads are streamed straight to
+  disk with `r.MultipartReader()`, never buffered in memory. Free space on the NAS is
+  checked first.
+- **Atomic writes:** each file goes to a temp file in the same folder, is `fsync`ed, then
+  renamed over the target. Replace-all uses a staging folder (§4.2.1).
+- **Permissions:** files `0644`, folders `0755`, owned by the AutoHoster sites group.
+  No execute bits, no symlinks created, special files (devices, FIFOs) rejected.
+- **Files are data only:** AutoHoster never opens, executes, previews or serves uploaded
+  files. Only the site's own container uses them after a Rebuild.
+- **XSS:** file names in the table are auto-escaped by templ, so a file named
+  `<script>.html` is shown as text.
+- **Process separation:** uploads are written by the server process, which therefore
+  needs write access to `SITES_ROOT` (via the sites group), but still has **no** Docker
+  socket access.
+- **Rate-limited and audited:** every upload (file count, total size, paths) and every
+  delete (path, files removed) goes to the audit log with user and IP.
+- Upload and delete endpoints refuse sites that have a repository, so git-managed
+  folders can't be changed by hand.
+- Optional later: `.zip` upload with zip-slip, zip-bomb and file-count checks.
+
 ---
 
 ## 10. Phases / Milestones
@@ -674,6 +773,8 @@ equivalent to root on the host, so it is treated as a high-value target.
 - [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port;
       live + server-side checks, confirm step, then first deploy (§4.3)
 - [ ] Sites without repo: build from folder, Rebuild button, never auto-update
+- [ ] Files panel for sites without repo: folder/file upload (merge / replace all),
+      file map table (name, last uploaded, delete), upload hardening (§9.9)
 - [ ] Edit/delete site
 - [ ] Site list page (status, port, last update, commit) with 5 s refresh
 - [ ] Site detail page with Check for update / Start / Stop / Restart
