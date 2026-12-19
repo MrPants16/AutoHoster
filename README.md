@@ -1,1 +1,132 @@
 # AutoHoster
+
+A self-hosted dashboard that hosts and manages websites for you and the people you
+invite. Give it a Git repository (or upload a folder), pick what kind of site it is, and
+AutoHoster builds it, runs it in its own Docker container on its own port, and keeps it
+up to date when the repository changes.
+
+> **Status: planning.** The design is in [`PLANNING.md`](PLANNING.md) and the HTTP API in
+> [`backend/ROUTES.md`](backend/ROUTES.md). No code yet. The folder layout is in place.
+
+---
+
+## What it does
+
+- **Git-based deploys:** add a repo, and AutoHoster clones it, builds it and starts it.
+  New pushes are picked up by webhook or polling, or with **Check for update**.
+- **Sites without Git:** leave the repo empty and **upload a folder or files** straight
+  from the browser. A simple file table lists names and upload times, with a delete
+  button per file. These sites never auto-update; you press **Rebuild**.
+- **Site types:** Static site, Python (Gunicorn or Uvicorn), Node.js, PHP, Custom
+  Dockerfile, Docker Compose. AutoHoster writes the Dockerfile itself for the common
+  types, so your project doesn't need one.
+- **Ports from a range:** the admin sets a port range; each site gets the next free port
+  automatically (or a chosen one, checked before saving).
+- **Start / Stop / Restart / Rebuild**, live container logs, build logs, deployment
+  history and rollback.
+- **Usage at a glance:** status, CPU, memory, network (Gbps), data size, uptime and
+  restarts for every site, in a clean, compact Portainer-style dashboard.
+- **Persistent data:** each site gets a data folder (mounted at `/data`) that survives
+  updates, rebuilds and restarts.
+- **Multiple accounts:**
+  - people join through an **invite link** from an admin and start with a site limit of
+    0 until an admin raises it;
+  - each account sees and manages **only its own sites**;
+  - admins see other users' site names, ports and usage (never their files) and can
+    start, stop or restart a site that's causing problems;
+  - the admin role can only be granted directly in MySQL.
+
+Domains and HTTPS for the hosted sites are handled by your own reverse proxy, which
+forwards each domain to the site's port.
+
+---
+
+## How it works
+
+```
+ Git host ──webhook/poll──▶ autohoster serve ──jobs (MySQL)──▶ autohoster executor ──▶ Docker
+                            (HTMX dashboard)                    (git, build, run)        │
+                                    │                                  │               site containers
+                                  MySQL                       NAS (NFS): hosted/<site>   on ports 8100–…
+```
+
+- **`autohoster serve`**: the web dashboard and webhook receiver. It never touches
+  Docker; every button just queues a job.
+- **`autohoster executor`**: the only process with Docker access. It runs the jobs
+  (clone, build, start, stop), checks health and collects usage numbers.
+- **Site source folders** live side by side on a NAS (`hosted/this`, `hosted/that`,
+  …), mounted over NFS. Docker images, persistent site data and MySQL stay on the
+  AutoHoster server's local disk.
+
+---
+
+## Tech stack
+
+| Part | Choice |
+|---|---|
+| Backend | Go 1.24+ (chi, sqlc, goose, templ) |
+| Database | MySQL 8.0+ |
+| Frontend | Server-rendered HTML + HTMX, own small CSS (every value a CSS variable), no Node/npm |
+| Containers | Docker, via the official Go SDK |
+| Site storage | NAS over NFSv4 |
+
+---
+
+## Security & privacy
+
+Security is a core requirement, since the dashboard controls containers:
+
+- Dashboard on LAN / VPN only; webhooks on a separate port.
+- Invite-only sign-up, **mandatory 2FA**, argon2id passwords, strict sessions, CSRF
+  protection, strict Content Security Policy.
+- Every site route checks ownership; other people's sites answer `404`, admins
+  included.
+- Admin role only settable in MySQL, enforced by MySQL column privileges.
+- Secrets (deploy keys, env vars, 2FA secrets) encrypted at rest.
+- Sites isolated in their own containers, with user-namespace remapping, dropped
+  capabilities, resource limits and an egress firewall.
+- Uploads hardened against path traversal; files are never opened or served by the
+  dashboard.
+- No telemetry, no external CDNs or fonts, no e-mail address required.
+
+Details: [`PLANNING.md` §9](PLANNING.md#9-security).
+
+---
+
+## Repository layout
+
+```
+AutoHoster/
+├── backend/            # Go module: cmd/autohoster, internal/* packages, tests
+│   └── ROUTES.md       # every HTTP route with inputs and responses
+├── deploy/             # systemd units, MySQL grants, example config
+├── PLANNING.md         # full design document
+└── README.md
+```
+
+---
+
+## Roadmap
+
+| Phase | Scope |
+|---|---|
+| 1 — MVP | Accounts & invites, site creation form, site types, Git and upload sites, start/stop/restart, status and usage, admin tools, persistent data, backups |
+| 2 — Automatic deploys | Webhooks, polling, private repos, env vars, graphs, PHP |
+| 3 — Zero downtime | Built-in port proxy, blue-green deploys, rollback |
+| 4 — More runtimes | Docker Compose, run on host (systemd / PM2), more site types |
+| 5 — Notifications | E-mail or Discord, each user's choice |
+| 6 — Multi-host | Remote executor agents on more servers |
+
+Open questions (databases for hosted sites, and more) are listed in
+[`PLANNING.md` §11](PLANNING.md#11-open-questions).
+
+---
+
+## Requirements (planned)
+
+- A Linux server with Docker
+- MySQL 8.0+
+- A NAS share exported over NFSv4 to the server
+- Your own reverse proxy for domains and HTTPS
+
+Installation instructions will follow once Phase 1 is built.
