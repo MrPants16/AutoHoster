@@ -173,7 +173,7 @@ AutoHoster                       12 sites · 10 up · 1 down · 1 deploying    [
 ```
 
 - Columns: name, status, port, last update, commit (short SHA), CPU %, memory,
-  network rx/tx (Gbps), uptime. Optional columns (toggle): runtime type, branch,
+  network rx/tx (Gbps), uptime. Optional columns (toggle): site type, branch,
   restart count, health-check latency, folder.
 - Summary bar: total / up / down / deploying.
 - Sort by any column; filter box (by name / status).
@@ -196,7 +196,7 @@ AutoHoster                       12 sites · 10 up · 1 down · 1 deploying    [
 ← Sites                                                         this    ● Up
 ──────────────────────────────────────────────────────────────────────────────────────
 Repository   https://github.com/user/this          Branch    main
-Port         8100                                  Runtime   dockerfile
+Port         8100                                  Type      Python — Gunicorn  [View Dockerfile]
 Folder       /mnt/nas/hosted/this                  Container 3f9a2c1b7e04  (site-this)
 Last update  2026-12-18 14:02 UTC · a1b2c3d "Fix footer"
 Uptime       2 d 4 h · restarts 0                  Health    200 OK · 12 ms
@@ -308,8 +308,19 @@ Repository URL    [ https://github.com/user/this     ]  ✔ reachable · default
 Project name   *  [ This                             ]  ✔ available
 Folder name    *  [ this                             ]  ✔ /mnt/nas/hosted/this is free
 Port              [                                  ]  ✔ empty → next free port 8103
+Site type      *  [ Python — Gunicorn (Flask, Django)        ▾ ]
+                  ┌ Static site (HTML / CSS / JS)
+                  │ Python — Gunicorn (Flask, Django)
+                  │ Python — Uvicorn (FastAPI)
+                  │ Node.js
+                  │ PHP
+                  │ Custom Dockerfile
+                  └ Docker Compose
+  ── Python — Gunicorn settings ──────────────────────────────
+  Python version  [ 3.13 ▾ ]     Requirements file [ requirements.txt ]
+  WSGI app        [ app:app        ]  ✔        Workers [ 2 ]
 
-▸ Advanced  (branch, runtime, container port, health-check path, env vars,
+▸ Advanced  (branch, container port, health-check path, env vars,
              deploy key for private repos, auto-deploy on/off)
 
                                                             [ Check ]
@@ -321,8 +332,9 @@ Port              [                                  ]  ✔ empty → next free 
 |---|---|---|
 | Repository URL | **Optional** | Empty → site without repo (see below). Filled in → `https://`, `ssh://` or `git@host:path` form only; ≤ 512 chars; **reachable**: `git ls-remote --symref -- <url> HEAD` succeeds within 15 s (also detects the default branch). For private repos, generate a deploy key under Advanced first and add its public key to the repo. |
 | Project name | Yes | 1–64 chars (letters, digits, space, `-`, `_`); unique (case-insensitive) |
-| Folder name | Yes (pre-filled from project name as a slug, editable) | Matches `^[a-z0-9][a-z0-9-]{0,62}$`; unique in DB; NAS mounted (marker file present). **With repo:** `SITES_ROOT/<folder>` must not exist yet, or be empty. **Without repo:** the folder may already exist with your files (a Dockerfile is required for the `dockerfile` runtime); if it doesn't exist, an empty one is created |
+| Folder name | Yes (pre-filled from project name as a slug, editable) | Matches `^[a-z0-9][a-z0-9-]{0,62}$`; unique in DB; NAS mounted (marker file present). **With repo:** `SITES_ROOT/<folder>` must not exist yet, or be empty. **Without repo:** the folder may already exist with your files; if it doesn't exist, an empty one is created |
 | Port | **Optional** | Empty → the lowest free port in the range is used (shown as a preview). Filled in → number, **inside the configured range**, not deny-listed, not used by another site, and not in use by any program on the machine (`net.Listen` test) |
+| Site type | Yes (dropdown) | Must be one of the types in §6.1. Choosing a type loads its settings below the dropdown (HTMX `hx-get="/sites/new/type-fields?type=…"`, `hx-trigger="change"`), pre-filled with defaults; each setting is validated as listed in §6.1 |
 
 **Flow**
 1. **Live checks:** each field is checked as you type/leave it (HTMX
@@ -357,9 +369,10 @@ Port              [                                  ]  ✔ empty → next free 
 
 Notes
 - The **Port** field is the host port your reverse proxy forwards the domain to. The
-  port the app listens on *inside* its container is "container port" under Advanced; by
-  default it is read from the Dockerfile's `EXPOSE` line after cloning.
-- Branch defaults to the repo's default branch, runtime defaults to `dockerfile`.
+  port the app listens on *inside* its container comes from the site type (e.g. 8000 for
+  Gunicorn, 3000 for Node.js) and can be overridden under Advanced.
+- Branch defaults to the repo's default branch.
+- The site type can be changed later in **Edit site**; that triggers a rebuild.
 - The folder name can't be changed after creation (no moving folders on the NAS in
   Phase 1). Port can be changed later in **Edit site**, with the same checks, followed
   by a restart.
@@ -418,7 +431,8 @@ in MySQL (`settings` table) and every site gets one port from that range.
    `git fetch origin && git reset --hard origin/<branch>`.
    Skipped for sites without a repository (they are built from the folder as it is,
    and only via the Rebuild button).
-4. **Build** — via the site's runtime adapter (e.g. `docker build -t site-{id}:{sha}`).
+4. **Build** — generate the Dockerfile for the site type (§6.1) and build it
+   (`site-{id}:{sha}`; for sites without repo `site-{id}:local-<timestamp>`).
 5. **Start** — Phase 1: stop old container, start new one publishing the site's port
    (short downtime). Phase 3: blue-green — AutoHoster's built-in port proxy owns the
    site's port and forwards to the current container, which runs on an internal port
@@ -437,7 +451,58 @@ HTMX SSE extension.
 
 ---
 
-## 6. Runtime Adapters
+## 6. Site Types & Runtime Adapters
+
+### 6.1 Site types (the "Site type" dropdown)
+
+Every site type runs in its **own Docker container**. For every type except Custom
+Dockerfile and Docker Compose, AutoHoster **generates the Dockerfile itself** from a
+built-in template, so the repo or uploaded folder doesn't need one.
+
+| Site type | For | Settings (defaults) | Generated image / start command | Container port | Phase |
+|---|---|---|---|---|---|
+| **Static site** | HTML / CSS / JS, built SPAs | Web root (`.`); optional build command + output folder (e.g. `npm run build` → `dist`) | `nginxinc/nginx-unprivileged` serving the web root; optional Node build stage first | 8080 | 1 |
+| **Python — Gunicorn** | Flask, Django (WSGI) | Python version (dropdown); requirements file (`requirements.txt`); WSGI app (`app:app`, e.g. `mysite.wsgi:application`); workers (`2`) | `python:<ver>-slim`, `pip install -r <file>`, `gunicorn --bind 0.0.0.0:8000 --workers <n> <app>` | 8000 | 1 |
+| **Python — Uvicorn** | FastAPI, Starlette (ASGI) | Python version; requirements file; ASGI app (`main:app`); workers (`1`) | `python:<ver>-slim`, `uvicorn <app> --host 0.0.0.0 --port 8000 --workers <n>` | 8000 | 1 |
+| **Node.js** | Express, Next.js, Nuxt, … | Node version (LTS dropdown); install command (`npm ci`); optional build command (`npm run build`); start command (`npm start`) | `node:<ver>-slim`, `NODE_ENV=production`, `PORT=3000` set for the app | 3000 | 1 |
+| **PHP** | Plain PHP, Laravel | PHP version; web root (`public`); run `composer install` (on/off) | `php:<ver>-apache` with DocumentRoot = web root, Apache on 8080 | 8080 | 2 |
+| **Custom Dockerfile** | Anything else | Dockerfile path (`Dockerfile`); container port (from `EXPOSE`, or entered) | The repo's/folder's own Dockerfile | from `EXPOSE` | 1 |
+| **Docker Compose** | Multi-container apps | Compose file (`compose.yaml`); which service + port is the site | `docker compose` | entered | 4 |
+
+More types can be added later as templates (Go binary, Ruby/Puma, Java, .NET).
+
+**How the generated Dockerfile is used**
+- Templates are Go `text/template` files embedded in the binary.
+- The generated Dockerfile is **added to the build context stream** as
+  `.autohoster.Dockerfile` when calling the Docker SDK's `ImageBuild`. It is **never
+  written into the site's folder** on the NAS.
+- If the repo/folder has its own Dockerfile but a different type is selected, it is
+  ignored. The form shows a hint: "This repo has a Dockerfile, choose Custom Dockerfile
+  to use it".
+- The detail page has **View Dockerfile** (read-only) to see exactly what is built.
+- Generated images: base images pinned by digest (updated on purpose, not silently),
+  app runs as a non-root user (`USER 10001`), no build tools left in the final image
+  (multi-stage where useful).
+- **Language versions** are dropdowns with a fixed list maintained in AutoHoster
+  (e.g. the currently supported Python and Node.js LTS releases), never free text.
+
+**Validation of type settings** (these values end up inside a Dockerfile, so they are
+strict)
+- App entries (`app:app`): `^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$`.
+- File/folder settings (requirements file, web root, Dockerfile path, compose file):
+  same path rules as uploads (§9.9), relative, inside the site folder.
+- Commands (install/build/start): only `A–Z a–z 0–9 space _ . / : = @ + -`, no quotes,
+  no `;`, `&`, `|`, `$`, backticks or newlines; ≤ 256 chars. They are split on spaces
+  and written in Dockerfile **exec form** (`RUN ["npm","run","build"]`) via JSON
+  encoding, so they can never inject extra Dockerfile instructions or shell syntax.
+  Anything more complex → use Custom Dockerfile.
+- Workers: integer 1–32.
+
+**Later (Phase 2):** suggest a type automatically by looking at the repo
+(`package.json` → Node.js, `requirements.txt` + `wsgi.py` → Gunicorn, only
+`index.html` → Static, `Dockerfile` → Custom).
+
+### 6.2 Runtime adapters
 
 Every way of running a site implements one Go interface:
 
@@ -455,10 +520,14 @@ type RuntimeAdapter interface {
 
 | Adapter | Build | Restart | Phase |
 |---|---|---|---|
-| `dockerfile` | Docker SDK `ImageBuild` | Container restart / swap | 1 |
+| `docker` | Docker SDK `ImageBuild` (generated or custom Dockerfile) | Container restart / swap | 1 |
 | `compose` | `docker compose build` | `docker compose up -d` | 4 |
-| `systemd` | Repo build command (e.g. `npm ci && npm run build`) | `systemctl restart site-{id}` | 4 |
-| `pm2` | Repo build command | `pm2 reload site-{id}` | 4 |
+| `systemd` | Type's install/build commands on the host | `systemctl restart site-{id}` | 4 |
+| `pm2` | Type's install/build commands on the host | `pm2 reload site-{id}` | 4 |
+
+All site types use the `docker` adapter by default (best isolation). `systemd` / `pm2`
+are an optional "run on host instead of Docker" choice for Python and Node.js sites in
+Phase 4, with weaker isolation.
 
 > Note: Go requires exported names to be PascalCase (`Build`, `RuntimeAdapter`);
 > unexported functions and variables use camelCase (`claimNextJob`, `siteId`).
@@ -505,8 +574,10 @@ CREATE TABLE sites (
     folder_name       VARCHAR(63)    NOT NULL UNIQUE, -- SITES_ROOT/<folder_name>
     repo_url          VARCHAR(512)   NULL,            -- NULL = no repo, manual files, never auto-updates
     branch            VARCHAR(255)   NULL,            -- NULL when no repo
-    runtime_type      ENUM('dockerfile','compose','systemd','pm2') NOT NULL,
-    build_config      JSON           NULL,            -- dockerfile path, build cmd...
+    site_type         ENUM('static','python_gunicorn','python_uvicorn','nodejs',
+                           'php','custom_dockerfile','compose') NOT NULL,
+    type_config       JSON           NOT NULL,        -- per-type settings (§6.1): versions, app entry, commands, web root...
+    run_on            ENUM('docker','systemd','pm2') NOT NULL DEFAULT 'docker',
     host_port         SMALLINT UNSIGNED NOT NULL UNIQUE, -- auto-assigned from settings port range
     container_port    SMALLINT UNSIGNED NULL,         -- port the app listens on inside container
     health_check_path VARCHAR(255)   NOT NULL DEFAULT '/',
@@ -629,7 +700,9 @@ AutoHoster/
 │   ├── poller/                   # git ls-remote polling loop
 │   ├── executor/                 # job loop, pipeline orchestration
 │   ├── monitor/                  # status checks + metrics sampling
-│   ├── runtime/                  # RuntimeAdapter + dockerfile/compose/systemd/pm2
+│   ├── sitetypes/                # site type definitions, settings validation,
+│   │   └── templates/            #   embedded Dockerfile templates per type
+│   ├── runtime/                  # RuntimeAdapter + docker/compose/systemd/pm2
 │   ├── gitops/                   # clone/fetch with deploy keys
 │   ├── sitefs/                   # SITES_ROOT path resolution + validation
 │   ├── sitefiles/                # uploads, file map listing, deletes (os.Root)
@@ -770,8 +843,11 @@ equivalent to root on the host, so it is treated as a high-value target.
       security headers, rate limiting, audit log
 - [ ] `SITES_ROOT` config + safe folder handling + NAS mount check (marker file)
 - [ ] Settings page: port range stored in MySQL
-- [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port;
-      live + server-side checks, confirm step, then first deploy (§4.3)
+- [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port,
+      site type dropdown with per-type settings; live + server-side checks, confirm step,
+      then first deploy (§4.3)
+- [ ] Site types with generated Dockerfiles: Static, Python — Gunicorn,
+      Python — Uvicorn, Node.js, Custom Dockerfile (§6.1)
 - [ ] Sites without repo: build from folder, Rebuild button, never auto-update
 - [ ] Files panel for sites without repo: folder/file upload (merge / replace all),
       file map table (name, last uploaded, delete), upload hardening (§9.9)
@@ -788,6 +864,7 @@ equivalent to root on the host, so it is treated as a high-value target.
 - [ ] Private repos via per-site deploy keys
 - [ ] Encrypted env vars per site
 - [ ] Metrics sampling (CPU, memory, network in Gbps, health latency) + sparklines
+- [ ] PHP site type; automatic site type suggestion from repo contents
 
 ### Phase 3 — Zero Downtime
 - [ ] Built-in port proxy per site (stable public port, internal container ports)
@@ -795,7 +872,9 @@ equivalent to root on the host, so it is treated as a high-value target.
 - [ ] One-click rollback to previous image
 
 ### Phase 4 — More Runtimes
-- [ ] `compose`, `systemd`, `pm2` adapters
+- [ ] Docker Compose site type
+- [ ] Optional "run on host" (`systemd` / `pm2`) for Python and Node.js sites
+- [ ] More site types as templates (Go, Ruby, Java, .NET)
 
 ### Phase 5 — Multi-Host & Users
 - [ ] Executor as remote agent (outbound connection to server, mutual TLS)
@@ -811,5 +890,5 @@ equivalent to root on the host, so it is treated as a high-value target.
 - Git hosts to support: GitHub only, or also GitLab / Gitea?
 - Will the webhook port be reachable from the internet, or LAN/VPN only (polling only)?
 - Single server only for now, or multi-host early?
-- Do most target repos have a Dockerfile, or should we add auto-detection
-  (e.g. Nixpacks) later?
+- Which other site types are needed beyond Static, Python (Gunicorn / Uvicorn),
+  Node.js, PHP, Custom Dockerfile and Docker Compose?
