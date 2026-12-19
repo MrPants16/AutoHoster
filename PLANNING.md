@@ -226,15 +226,81 @@ Activity: 2026-12-18 14:01 admin pressed "Check for update" from 192.168.1.20
 | Start | `POST /sites/{id}/start` | Start the container/process |
 | Stop | `POST /sites/{id}/stop` | Stop it (asks for confirmation, `hx-confirm`) |
 | Restart | `POST /sites/{id}/restart` | Restart without rebuilding |
+| Rebuild *(sites without repo, instead of Check for update)* | `POST /sites/{id}/rebuild` | Build from the current folder contents, then restart |
+
+For sites without a repository, the Repository line reads
+"none — files managed manually, no auto-update".
 
 Environment variables are shown by **name only**; values are never sent to the browser
 after being saved (edit = overwrite).
 
-### 4.3 Other pages
-- **Add / edit site:** name, repo URL, branch, folder name (pre-filled from name),
-  runtime type, container port, health-check path, env vars, auto-deploy on/off.
-  The host port is **assigned automatically** from the port range (see §4.4) and shown
-  read-only; an admin may pick a different free port, but only one inside the range.
+### 4.3 Host a new site — `GET /sites/new`
+
+```
+Host a new site
+─────────────────────────────────────────────────────────────────────────────────────
+Repository URL    [ https://github.com/user/this     ]  ✔ reachable · default branch main
+                    (leave empty = no repo, files placed manually, no auto-update)
+Project name   *  [ This                             ]  ✔ available
+Folder name    *  [ this                             ]  ✔ /mnt/nas/hosted/this is free
+Port              [                                  ]  ✔ empty → next free port 8103
+
+▸ Advanced  (branch, runtime, container port, health-check path, env vars,
+             deploy key for private repos, auto-deploy on/off)
+
+                                                            [ Check ]
+```
+
+**Fields and checks**
+
+| Field | Required | Checks before proceeding |
+|---|---|---|
+| Repository URL | **Optional** | Empty → site without repo (see below). Filled in → `https://`, `ssh://` or `git@host:path` form only; ≤ 512 chars; **reachable**: `git ls-remote --symref -- <url> HEAD` succeeds within 15 s (also detects the default branch). For private repos, generate a deploy key under Advanced first and add its public key to the repo. |
+| Project name | Yes | 1–64 chars (letters, digits, space, `-`, `_`); unique (case-insensitive) |
+| Folder name | Yes (pre-filled from project name as a slug, editable) | Matches `^[a-z0-9][a-z0-9-]{0,62}$`; unique in DB; NAS mounted (marker file present). **With repo:** `SITES_ROOT/<folder>` must not exist yet, or be empty. **Without repo:** the folder may already exist with your files (a Dockerfile is required for the `dockerfile` runtime); if it doesn't exist, an empty one is created |
+| Port | **Optional** | Empty → the lowest free port in the range is used (shown as a preview). Filled in → number, **inside the configured range**, not deny-listed, not used by another site, and not in use by any program on the machine (`net.Listen` test) |
+
+**Flow**
+1. **Live checks:** each field is checked as you type/leave it (HTMX
+   `hx-post="/sites/new/check/<field>"`, `hx-trigger="change, keyup changed delay:500ms"`),
+   with a ✔ or an error message next to it. These are rate-limited.
+2. **Check:** submits the whole form. The server runs **all** checks again (browser-side
+   results are never trusted). If anything fails, the form comes back with errors and
+   nothing is created.
+3. **Confirm:** if everything passes, a summary shows the final values, including the
+   port that will be used → **[ Host site ]** / **[ Back ]**.
+4. **Create:** in one transaction the server checks once more (names, folder, port,
+   using the port lock from §4.4), inserts the site and enqueues the first `deploy` job.
+   If the port was taken in the meantime: "Port 8103 was just taken, choose another or
+   leave it empty".
+5. The executor creates the folder (if needed), clones the repo (if one was given),
+   builds and starts the site. You're redirected to the site's detail page with the live
+   clone/build log.
+
+**Sites without a repository**
+- Leaving the Repository URL empty creates a site that runs from whatever files are in
+  its folder on the NAS (copied there by you).
+- **No auto-update:** no webhook, no poller, `auto_deploy` is forced off, and the
+  **Check for update** button is replaced by **Rebuild** (build again from the current
+  folder contents, then restart).
+- If the folder is empty, the site stays `Unknown` and the detail page says:
+  "No files yet. Copy your site into /mnt/nas/hosted/<folder>, then press Rebuild."
+- "Last update" shows the time of the last build; the Commit column shows `local`.
+- A repository can be added later in **Edit site**. Because the folder's files will be
+  replaced by the repo's contents, this needs an explicit confirmation.
+
+Notes
+- The **Port** field is the host port your reverse proxy forwards the domain to. The
+  port the app listens on *inside* its container is "container port" under Advanced; by
+  default it is read from the Dockerfile's `EXPOSE` line after cloning.
+- Branch defaults to the repo's default branch, runtime defaults to `dockerfile`.
+- The folder name can't be changed after creation (no moving folders on the NAS in
+  Phase 1). Port can be changed later in **Edit site**, with the same checks, followed
+  by a restart.
+- Every create/edit is written to the audit log.
+
+### 4.3.1 Other pages
+- **Edit site:** same form and checks as above (folder name read-only).
 - **Settings:** port range (start / end), shows how many ports are used / free.
 - **Login** (password + TOTP), **account** (change password, reset 2FA, active sessions).
 - **Audit log:** every login and action, filterable.
@@ -245,7 +311,8 @@ The admin enters a port range in the Settings page (e.g. `8100`–`8199`). It is
 in MySQL (`settings` table) and every site gets one port from that range.
 
 **Assignment rules**
-1. On site creation the server picks the **lowest free port** in the range.
+1. On site creation, if the Port field is empty, the server picks the **lowest free
+   port** in the range. If a port was entered, it must pass the checks in §4.3.
 2. "Free" means: not in `sites.host_port` **and** not in a small deny-list
    (AutoHoster's own dashboard/webhook ports, MySQL `3306`, SSH `22`, `80/443`).
 3. Done inside one transaction so two sites created at the same time can never get the
@@ -283,6 +350,8 @@ in MySQL (`settings` table) and every site gets one port from that range.
 2. **Enqueue** — insert a `deployments` row (`queued`) and a `jobs` row.
 3. **Fetch** — executor claims the job, then in `SITES_ROOT/<folder_name>`:
    `git fetch origin && git reset --hard origin/<branch>`.
+   Skipped for sites without a repository (they are built from the folder as it is,
+   and only via the Rebuild button).
 4. **Build** — via the site's runtime adapter (e.g. `docker build -t site-{id}:{sha}`).
 5. **Start** — Phase 1: stop old container, start new one publishing the site's port
    (short downtime). Phase 3: blue-green — AutoHoster's built-in port proxy owns the
@@ -368,8 +437,8 @@ CREATE TABLE sites (
     id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     name              VARCHAR(128)   NOT NULL UNIQUE,
     folder_name       VARCHAR(63)    NOT NULL UNIQUE, -- SITES_ROOT/<folder_name>
-    repo_url          VARCHAR(512)   NOT NULL,
-    branch            VARCHAR(255)   NOT NULL DEFAULT 'main',
+    repo_url          VARCHAR(512)   NULL,            -- NULL = no repo, manual files, never auto-updates
+    branch            VARCHAR(255)   NULL,            -- NULL when no repo
     runtime_type      ENUM('dockerfile','compose','systemd','pm2') NOT NULL,
     build_config      JSON           NULL,            -- dockerfile path, build cmd...
     host_port         SMALLINT UNSIGNED NOT NULL UNIQUE, -- auto-assigned from settings port range
@@ -378,7 +447,7 @@ CREATE TABLE sites (
     deploy_key        VARBINARY(4096) NULL,           -- encrypted SSH private key
     webhook_secret    VARBINARY(255) NULL,            -- encrypted
     env_vars          BLOB           NULL,            -- encrypted JSON
-    auto_deploy       BOOLEAN        NOT NULL DEFAULT TRUE,
+    auto_deploy       BOOLEAN        NOT NULL DEFAULT TRUE, -- forced FALSE when repo_url IS NULL
     poll_interval_sec INT UNSIGNED   NULL,            -- NULL = webhook only
     status            ENUM('unknown','up','down','deploying','stopped') NOT NULL DEFAULT 'unknown',
     status_checked_at DATETIME(6)    NULL,
@@ -394,9 +463,9 @@ CREATE TABLE sites (
 CREATE TABLE deployments (
     id           BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     site_id      BIGINT UNSIGNED NOT NULL,
-    commit_sha   CHAR(40)     NOT NULL,
+    commit_sha   CHAR(40)     NULL,                  -- NULL for sites without repo
     commit_msg   VARCHAR(255) NULL,
-    trigger_type ENUM('webhook','poll','manual','rollback') NOT NULL,
+    trigger_type ENUM('webhook','poll','manual','rebuild','rollback') NOT NULL,
     triggered_by BIGINT UNSIGNED NULL,               -- user id for manual
     status       ENUM('queued','building','starting','healthy','failed','rolled_back') NOT NULL,
     artifact_ref VARCHAR(255) NULL,                  -- e.g. image tag site-12:abc123
@@ -411,7 +480,7 @@ CREATE TABLE deployments (
 CREATE TABLE jobs (
     id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     site_id       BIGINT UNSIGNED NOT NULL,
-    action        ENUM('check','deploy','start','stop','restart','rollback') NOT NULL,
+    action        ENUM('check','deploy','rebuild','start','stop','restart','rollback') NOT NULL,
     deployment_id BIGINT UNSIGNED NULL,
     status        ENUM('pending','running','done','failed') NOT NULL DEFAULT 'pending',
     locked_by     VARCHAR(128) NULL,                 -- executor id
@@ -602,8 +671,10 @@ equivalent to root on the host, so it is treated as a high-value target.
       security headers, rate limiting, audit log
 - [ ] `SITES_ROOT` config + safe folder handling + NAS mount check (marker file)
 - [ ] Settings page: port range stored in MySQL
-- [ ] Add/edit/delete site (repo URL, branch, folder, Dockerfile runtime) with automatic
-      port assignment from the range
+- [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port;
+      live + server-side checks, confirm step, then first deploy (§4.3)
+- [ ] Sites without repo: build from folder, Rebuild button, never auto-update
+- [ ] Edit/delete site
 - [ ] Site list page (status, port, last update, commit) with 5 s refresh
 - [ ] Site detail page with Check for update / Start / Stop / Restart
 - [ ] Manual deploy: fetch → `docker build` → stop old / start new
