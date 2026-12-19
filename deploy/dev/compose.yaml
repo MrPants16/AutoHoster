@@ -1,0 +1,29 @@
+# Local development MySQL only. Never use this in production.
+#
+#   make dev-db-up     start (reads ../../.env through --env-file)
+#   make dev-db-down   stop, keeps the data volume
+#
+# Needs AUTOHOSTER_DEV_MYSQL_ROOT_PASSWORD in .env. Listens on 127.0.0.1 only.
+# Its TLS certificate is self-signed, so set AUTOHOSTER_DB_TLS=skip-verify in
+# your dev .env. The AutoHoster MySQL accounts are added in Step 2.
+name: autohoster-dev
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${AUTOHOSTER_DEV_MYSQL_ROOT_PASSWORD:?set AUTOHOSTER_DEV_MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: ${AUTOHOSTER_DB_NAME:-autohoster}
+    ports:
+      - "127.0.0.1:${AUTOHOSTER_DB_PORT:-3306}:3306"
+    volumes:
+      - mysqlData:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "--host=127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  mysqlData:

@@ -16,7 +16,7 @@ and each account sees and manages only its own sites.
 
 | Layer | Choice | Notes |
 |---|---|---|
-| Backend | **Go 1.24+** | Control plane (HTTP server) + executor (deploy worker); 1.24+ for `os.Root` |
+| Backend | **Go 1.27+** | Control plane (HTTP server) + executor (deploy worker). `os.Root` needs 1.24+; 1.27 is a release that still gets security fixes. The toolchain is pinned in `backend/go.mod` |
 | Database | **MySQL 8.0+** | 8.0+ needed for `SELECT … FOR UPDATE SKIP LOCKED` (job queue) |
 | Frontend | **HTMX** | Server-rendered HTML from Go, no SPA |
 | Templates | `templ` (typed Go templates) | Fallback: standard `html/template` |
@@ -42,7 +42,7 @@ static files and embedded into the Go binary with `go:embed`.
 | Password hashing | `golang.org/x/crypto/argon2` (argon2id) |
 | TOTP 2FA | `github.com/pquerna/otp` |
 | Rate limiting | `golang.org/x/time/rate` |
-| Config | Environment variables + optional TOML file |
+| Config | One `.env` file (all settings, listed in `.env.example`); environment variables override it |
 | Logging | `log/slog` (standard library) |
 
 ---
@@ -110,7 +110,8 @@ All sites live side by side in one root folder on the NAS:
 └── blog/
 ```
 
-- `SITES_ROOT` is set in config (`AUTOHOSTER_SITES_ROOT`).
+- `SITES_ROOT` is set in `.env` (`AUTOHOSTER_SITES_ROOT`). It can be any folder on the
+  server; here it is the NAS share that is already mounted on the Ubuntu server.
 - A site's folder is `SITES_ROOT/<folder_name>`. `folder_name` defaults to a slug of
   the site name and must match `^[a-z0-9][a-z0-9-]{0,62}$` (no `/`, no `..`), so it can
   never escape `SITES_ROOT`. The resolved path is additionally checked with
@@ -123,9 +124,9 @@ All sites live side by side in one root folder on the NAS:
 - AutoHoster's own data (deploy keys, logs, metrics) is never written into site folders.
 
 **NAS mount (AutoHoster runs on a separate machine)**
-- Mount the NAS share with **NFSv4** (preferred over SMB: SMB mangles file modes and
-  symlinks that git and builds rely on), e.g. at `/mnt/nas/hosted`, via `/etc/fstab` or a
-  systemd mount unit.
+- The NAS share is already mounted as a folder on the Ubuntu server, so the type of NAS
+  doesn't matter to AutoHoster. If it is ever remounted, **NFSv4** works better than SMB,
+  because SMB mangles the file modes and symlinks that git and builds rely on.
 - AutoHoster's systemd units use `RequiresMountsFor=/mnt/nas/hosted`, so they don't start
   without the share.
 - **Mount check before every job:** `SITES_ROOT` must contain a marker file
@@ -1103,7 +1104,8 @@ AutoHoster/
 │   ├── ROUTES.md                     # every HTTP route: access level, inputs, responses
 │   ├── cmd/autohoster/               # main.go: serve, executor, migrate, invite create, backup
 │   ├── internal/
-│   │   ├── config/                   # env / TOML config loading + validation
+│   │   ├── cli/                      # subcommands, flags, exit codes
+│   │   ├── config/                   # .env loading + validation, Secret type
 │   │   ├── db/                       # sqlc output, connection setup
 │   │   │   ├── migrations/           # goose SQL migrations
 │   │   │   └── queries/              # .sql files for sqlc
@@ -1135,11 +1137,22 @@ AutoHoster/
 ├── deploy/
 │   ├── systemd/                      # autohoster-serve, autohoster-executor, backup timer units
 │   ├── mysql/                        # schema accounts + column grants (§7)
-│   └── config/                       # example config file
+│   └── dev/                          # compose.yaml for the local dev MySQL (never production)
+├── .github/workflows/ci.yml          # lint, tests, govulncheck, build
+├── .env.example                      # every setting, copy to .env (chmod 600)
+├── Makefile                          # build, test, lint, vuln, tools, dev-db-up
 ├── PLANNING.md
 ├── ROADMAP.md
 └── README.md
 ```
+
+**Code style**
+- Go naming: camelCase for unexported names, PascalCase where Go requires an exported
+  name, Title case for types. Constants follow Go naming (Go has typed constants).
+  Environment variable names are `AUTOHOSTER_UPPER_SNAKE`.
+- Explicit types on variables (`var count int = 0`, not `count := 0`), so every
+  variable's type is visible. golangci-lint's "omit the type" checks are turned off for this.
+- CSS: only `var(--…)` in rules (§4.0).
 
 ---
 
@@ -1376,8 +1389,6 @@ The detailed build order for these phases, with a "Done when" check per step, is
   later.
 - When an **owner deletes their own site**: remove its files and data, or archive it
   like a deleted account's sites?
-- Which NAS (Synology, TrueNAS, Unraid, …)? This decides how the NFS export and
-  UID mapping are set up.
 - Git hosts to support: GitHub only, or also GitLab / Gitea?
 - Will the webhook port be reachable from the internet, or LAN/VPN only (polling only)?
 - Single server only for now, or multi-host early?

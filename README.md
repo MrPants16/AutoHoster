@@ -5,9 +5,9 @@ invite. Give it a Git repository (or upload a folder), pick what kind of site it
 AutoHoster builds it, runs it in its own Docker container on its own port, and keeps it
 up to date when the repository changes.
 
-> **Status: planning.** The design is in [`PLANNING.md`](PLANNING.md), the HTTP API in
+> **Status: early development.** The design is in [`PLANNING.md`](PLANNING.md), the HTTP API in
 > [`backend/ROUTES.md`](backend/ROUTES.md) and the build steps in
-> [`ROADMAP.md`](ROADMAP.md). No code yet. The folder layout is in place.
+> [`ROADMAP.md`](ROADMAP.md). Building has started: Steps 0 (project setup) and 1 (CLI & `.env` settings) are done.
 
 ---
 
@@ -65,11 +65,11 @@ forwards each domain to the site's port.
 
 | Part | Choice |
 |---|---|
-| Backend | Go 1.24+ (chi, sqlc, goose, templ) |
+| Backend | Go 1.27+ (chi, sqlc, goose, templ) |
 | Database | MySQL 8.0+ |
 | Frontend | Server-rendered HTML + HTMX, own small CSS (every value a CSS variable), no Node/npm |
 | Containers | Docker, via the official Go SDK |
-| Site storage | NAS over NFSv4 |
+| Site storage | Any folder on the server, e.g. a mounted NAS share (`AUTOHOSTER_SITES_ROOT`) |
 
 ---
 
@@ -100,7 +100,9 @@ Details: [`PLANNING.md` §9](PLANNING.md#9-security).
 AutoHoster/
 ├── backend/            # Go module: cmd/autohoster, internal/* packages, tests
 │   └── ROUTES.md       # every HTTP route with inputs and responses
-├── deploy/             # systemd units, MySQL grants, example config
+├── deploy/             # systemd units, MySQL grants, dev MySQL (compose)
+├── .env.example        # every setting; copy to .env
+├── Makefile            # build, test, lint, vuln, dev database
 ├── PLANNING.md         # full design document
 ├── ROADMAP.md          # step-by-step build order
 └── README.md
@@ -129,7 +131,24 @@ The step-by-step build order is in [`ROADMAP.md`](ROADMAP.md). Open questions
 
 - A Linux server with Docker
 - MySQL 8.0+
-- A NAS share exported over NFSv4 to the server
+- A folder for the sites (e.g. a NAS share mounted on the server), set as
+  `AUTOHOSTER_SITES_ROOT` in `.env`
 - Your own reverse proxy for domains and HTTPS
 
 Installation instructions will follow once Phase 1 is built.
+
+---
+
+## Development
+
+Needs Go (the right version is downloaded automatically from `backend/go.mod`), `make`,
+and Docker for the dev database.
+
+```sh
+cp .env.example .env && chmod 600 .env   # then fill in the values
+make check                               # lint, tests, vulnerability check, build
+make dev-db-up                           # local MySQL on 127.0.0.1 (dev only)
+./bin/autohoster serve                   # checks .env and prints the settings summary
+```
+
+Run `make help` for every target and `./bin/autohoster help` for the commands.

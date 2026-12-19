@@ -29,39 +29,63 @@ Phase 6  Multi-host
 
 | Decision | Needed by |
 |---|---|
-| Go module path (e.g. `github.com/<owner>/autohoster/backend`) | Step 0 |
-| Which NAS, to set up the NFS export and UID mapping | Step 8 |
+| ~~Go module path~~ → `github.com/mrpants16/autohoster/backend` | Step 0 ✔ |
+| ~~Which NAS~~ → doesn't matter: the NAS is already mounted as a folder on the Ubuntu server; AutoHoster only needs `AUTOHOSTER_SITES_ROOT` in `.env` | Step 8 ✔ |
 | When an owner deletes their own site: remove files and data, or archive it? | Step 11 |
 | License | Step 16 |
+
+All settings live in one `.env` file for now; [`.env.example`](.env.example) lists
+every one of them.
 
 ---
 
 ## Phase 1 — MVP
 
-### Step 0 — Project setup
+### Step 0 — Project setup ✔
 **Goal:** an empty project that builds, tests and lints the same way locally and in CI.
 
-- [ ] `backend/go.mod` (Go 1.24+), minimal `cmd/autohoster/main.go`
-- [ ] Install and pin tools: `templ`, `sqlc`, `goose`, `golangci-lint`, `govulncheck`, `gosec`
-- [ ] `Makefile` targets: `generate`, `build`, `test`, `test-integration`, `lint`, `vuln`
-- [ ] Local dev MySQL 8 via `deploy/dev/compose.yaml` (dev only, never used in production)
-- [ ] GitHub Actions: build, unit tests, lint, `govulncheck`, `gosec` on every push
-- [ ] `.golangci.yml` with naming rules (camelCase for unexported, PascalCase where Go requires it)
+- [x] `backend/go.mod` (Go 1.27, toolchain pinned to `go1.27.5`), minimal `cmd/autohoster/main.go`
+- [x] Pinned tool versions in the `Makefile`: `golangci-lint` (includes `gosec`),
+      `govulncheck`, `templ`, `sqlc`; built into `bin/tools/` with the same Go toolchain.
+      goose is used as a library inside `autohoster migrate` (Step 2), so it needs no tool
+- [x] `Makefile` targets: `generate`, `build`, `test`, `test-integration`, `lint`, `fmt`,
+      `vuln`, `check`, `tools`, `dev-db-up`, `dev-db-down`, `clean`
+- [x] Local dev MySQL 8.4 via `deploy/dev/compose.yaml` (dev only, `127.0.0.1` only)
+- [x] GitHub Actions (`.github/workflows/ci.yml`): lint, unit tests, `govulncheck`, build
+      on every push and pull request, read-only token
+- [x] `backend/.golangci.yml` with naming rules (camelCase for unexported, PascalCase
+      where Go requires it). The "omit the type" checks are off on purpose, because the
+      code writes explicit types (`var count int = 0`)
 
 **Done when:** `make build test lint vuln` passes locally and in CI.
+*Status:* `build`, `test` and `lint` pass locally. `vuln` needs `vuln.go.dev`, which the
+development sandbox could not reach. It runs in CI.
 
-### Step 1 — CLI & config
+### Step 1 — CLI & config ✔
 **Goal:** the binary knows its subcommands and refuses bad config.
 
-- [ ] Subcommands with the standard library `flag` package: `serve`, `executor`,
-      `migrate`, `invite create`, `backup` (stubs for now)
-- [ ] Config from env vars + optional TOML file (`deploy/config/autohoster.example.toml`):
-      DB DSNs, listen addresses, `SITES_ROOT`, data root, master key file, trusted proxies
-- [ ] Validation at startup with clear errors (missing key file, bad paths, wrong permissions)
-- [ ] `log/slog` logging, with secrets never logged
+- [x] Subcommands with the standard library `flag` package: `serve`, `executor`,
+      `migrate`, `invite create`, `backup`, `version`, `help` (`internal/cli`)
+- [x] All settings in one `.env` file (`--env-file`, default `./.env`; `--env-file ""`
+      reads only the environment); environment variables override it. Every setting
+      is listed in [`.env.example`](.env.example): sites root folder, data root,
+      dashboard address, listen addresses, trusted proxies, MySQL (two accounts, TLS),
+      master key, Docker proxy, backups, logging
+- [x] Validation at startup with clear errors, all problems listed at once: `.env` must not
+      be readable by other users (`chmod 600`), unknown names are errors (typo check),
+      paths must be absolute, folders must exist, the data root must not be inside the
+      sites root, master key must be 32 base64 bytes, each command checks only what it needs
+- [x] `log/slog` logging. Secrets use a `Secret` type that never prints its value, and
+      are removed from the process environment after loading so `git` and other child
+      programs don't inherit them
+- [x] Exit codes: `0` ok, `1` error, `2` usage, `78` bad settings (for systemd
+      `RestartPreventExitStatus=78`)
 
 **Done when:** each subcommand starts, prints its config summary (no secrets) and exits
 cleanly; invalid config fails with a readable message.
+*Status:* done. `serve` and `executor` print the summary and wait for Ctrl+C. `migrate`,
+`invite create` and `backup` check their settings, then exit with `1` ("not built yet"),
+so no script mistakes them for success.
 
 ### Step 2 — Database
 **Goal:** the full Phase 1 schema, with the MySQL-level protections in place. (§7)
@@ -144,10 +168,13 @@ non-admin gets 404 on every `/admin` route (tested).
 **Done when:** port assignment tests pass, including the concurrency test.
 
 ### Step 8 — Site storage
-**Goal:** safe access to the NAS folders and the persistent data folders. (§3, §3.1)
+**Goal:** safe access to the site folders and the persistent data folders. (§3, §3.1)
 
-- [ ] **Server setup (manual):** NFSv4 mount of the NAS share, UID/GID mapping,
-      `.autohoster-root` marker file, `RequiresMountsFor` in systemd
+The NAS is already mounted as a folder on the Ubuntu server, so the type of NAS doesn't
+matter. AutoHoster only sees `AUTOHOSTER_SITES_ROOT` from `.env`.
+
+- [ ] **Server setup (manual):** put the `.autohoster-root` marker file in the sites root,
+      give the AutoHoster user write access to it, `RequiresMountsFor` in systemd
 - [ ] `sitefs`: folder name rules, path containment, marker-file mount check
 - [ ] `os.Root`-based file helpers (used by builds and the Files panel)
 - [ ] `sitedata`: create `/var/lib/autohoster/data/<siteId>/` (`0700`), measure size

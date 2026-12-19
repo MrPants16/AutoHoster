@@ -1,0 +1,181 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// runResult holds what one Run call printed and returned.
+type runResult struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+func runCLI(ctx context.Context, environ []string, args ...string) runResult {
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	var code int = Run(ctx, args, &stdout, &stderr, environ)
+	return runResult{code: code, stdout: stdout.String(), stderr: stderr.String()}
+}
+
+// noEnvFile is the --env-file value that reads no file, so tests ignore any real .env.
+const noEnvFile string = ""
+
+// validEnviron returns settings that pass every command's checks.
+func validEnviron(t *testing.T) []string {
+	t.Helper()
+	var root string = t.TempDir()
+	var sitesRoot string = filepath.Join(root, "sites")
+	var dataRoot string = filepath.Join(root, "data")
+	var backupDir string = filepath.Join(root, "backup")
+	for _, path := range []string{sitesRoot, dataRoot, backupDir} {
+		var err error = os.Mkdir(path, 0o700)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return []string{
+		"AUTOHOSTER_BASE_URL=https://autohoster.lan",
+		"AUTOHOSTER_DB_PASSWORD=runtime-password-123456",
+		"AUTOHOSTER_DB_MIGRATE_PASSWORD=migrate-password-123456",
+		"AUTOHOSTER_MASTER_KEY=" + base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")),
+		"AUTOHOSTER_SITES_ROOT=" + sitesRoot,
+		"AUTOHOSTER_DATA_ROOT=" + dataRoot,
+		"AUTOHOSTER_BACKUP_DIR=" + backupDir,
+		"AUTOHOSTER_BACKUP_AGE_RECIPIENT=age1" + strings.Repeat("q", 58),
+	}
+}
+
+func TestHelpAndVersion(t *testing.T) {
+	var ctx context.Context = context.Background()
+	for _, args := range [][]string{{"help"}, {"--help"}, {"-h"}} {
+		var result runResult = runCLI(ctx, nil, args...)
+		if result.code != exitOK || !strings.Contains(result.stdout, "Usage:") {
+			t.Errorf("%v: code %d, stdout %q", args, result.code, result.stdout)
+		}
+	}
+	var result runResult = runCLI(ctx, nil, "version")
+	if result.code != exitOK || !strings.HasPrefix(result.stdout, "autohoster ") {
+		t.Errorf("version: code %d, stdout %q", result.code, result.stdout)
+	}
+}
+
+func TestUsageErrors(t *testing.T) {
+	var ctx context.Context = context.Background()
+	var cases [][]string = [][]string{
+		{},
+		{"nope"},
+		{"--unknown-flag", "serve"},
+		{"serve", "extra"},
+		{"migrate", "--force"},
+		{"invite"},
+		{"invite", "delete"},
+		{"invite", "create"},
+		{"invite", "create", "--label", "   "},
+		{"invite", "create", "--label", strings.Repeat("a", 101)},
+		{"invite", "create", "--label", "bad\x07label"},
+		{"invite", "create", "--label", "Sam", "--expires", "10m"},
+		{"invite", "create", "--label", "Sam", "--expires", "800h"},
+	}
+	for _, args := range cases {
+		var result runResult = runCLI(ctx, nil, args...)
+		if result.code != exitUsage {
+			t.Errorf("%q: code %d, want %d (stderr %q)", args, result.code, exitUsage, result.stderr)
+		}
+	}
+}
+
+func TestConfigErrorExitCode(t *testing.T) {
+	var ctx context.Context = context.Background()
+	var result runResult = runCLI(ctx, nil, "--env-file", filepath.Join(t.TempDir(), "missing.env"), "serve")
+	if result.code != exitConfig {
+		t.Errorf("missing --env-file: code %d, want %d", result.code, exitConfig)
+	}
+
+	result = runCLI(ctx, nil, "--env-file", noEnvFile, "serve")
+	if result.code != exitConfig || !strings.Contains(result.stderr, "AUTOHOSTER_SITES_ROOT") {
+		t.Errorf("missing settings: code %d, stderr %q", result.code, result.stderr)
+	}
+}
+
+func TestServeStopsOnSignal(t *testing.T) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithCancel(context.Background())
+	var done chan runResult = make(chan runResult, 1)
+	var environ []string = validEnviron(t)
+	go func() {
+		done <- runCLI(ctx, environ, "--env-file", noEnvFile, "serve")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case result := <-done:
+		if result.code != exitOK {
+			t.Errorf("code %d, stderr %q", result.code, result.stderr)
+		}
+		if strings.Contains(result.stderr, "runtime-password-123456") {
+			t.Error("summary leaks the database password")
+		}
+		if !strings.Contains(result.stderr, "AUTOHOSTER_SITES_ROOT=") {
+			t.Errorf("summary missing: %q", result.stderr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+}
+
+func TestExecutorStopsOnSignal(t *testing.T) {
+	var ctx context.Context
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithCancel(context.Background())
+	cancel()
+	var result runResult = runCLI(ctx, validEnviron(t), "--env-file", noEnvFile, "executor")
+	if result.code != exitOK {
+		t.Errorf("code %d, stderr %q", result.code, result.stderr)
+	}
+}
+
+func TestNotBuiltYetCommandsFail(t *testing.T) {
+	var ctx context.Context = context.Background()
+	var cases [][]string = [][]string{
+		{"migrate"},
+		{"invite", "create", "--label", "Sam"},
+		{"backup"},
+	}
+	for _, args := range cases {
+		var fullArgs []string = append([]string{"--env-file", noEnvFile}, args...)
+		var result runResult = runCLI(ctx, validEnviron(t), fullArgs...)
+		if result.code != exitError || !strings.Contains(result.stderr, "not built yet") {
+			t.Errorf("%v: code %d, stderr %q", args, result.code, result.stderr)
+		}
+	}
+}
+
+func TestEnvFileIsRead(t *testing.T) {
+	var environ []string = validEnviron(t)
+	var envFile string = filepath.Join(t.TempDir(), ".env")
+	var content string = strings.Join(environ, "\n") + "\nAUTOHOSTER_LOG_FORMAT=json\n"
+	var err error = os.WriteFile(envFile, []byte(content), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithCancel(context.Background())
+	cancel()
+	var result runResult = runCLI(ctx, nil, "--env-file", envFile, "serve")
+	if result.code != exitOK {
+		t.Fatalf("code %d, stderr %q", result.code, result.stderr)
+	}
+	if !strings.Contains(result.stderr, `"msg":"settings loaded"`) {
+		t.Errorf("expected JSON logs from the file setting, got %q", result.stderr)
+	}
+}

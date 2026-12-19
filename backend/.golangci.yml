@@ -1,0 +1,58 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - unconvert
+    - usestdlibvars
+  settings:
+    gosec:
+      excludes:
+        - G104 # unhandled errors are already covered by errcheck
+    misspell:
+      locale: US
+    staticcheck:
+      checks:
+        - all
+        - -ST1000 # package comments are checked by revive
+        - -ST1003 # naming is checked by revive's var-naming
+        - -ST1023 # off on purpose: explicit types (var count int = 0) are the project style
+        - -QF1011 # same rule, reported as a quick fix
+    revive:
+      rules:
+        # Go naming: camelCase for unexported names, PascalCase where Go
+        # requires an exported name, no snake_case or ALL_CAPS identifiers.
+        - name: var-naming
+        - name: exported
+        - name: package-comments
+        - name: receiver-naming
+        - name: error-naming
+        - name: error-strings
+        - name: errorf
+        - name: indent-error-flow
+        - name: unused-parameter
+        # var-declaration is off on purpose: the project writes explicit
+        # types (var count int = 0) so every variable's type is visible.
+  exclusions:
+    presets:
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/mrpants16/autohoster
