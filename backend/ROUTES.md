@@ -1,0 +1,570 @@
+# AutoHoster — HTTP Routes
+
+Every route the backend serves, with its inputs and what it returns.
+See `../PLANNING.md` for the design behind them (section numbers like §4.5 refer to it).
+
+---
+
+## 0. Conventions
+
+### Listeners
+
+| Listener | Default bind | Serves |
+|---|---|---|
+| **Dashboard** | LAN / VPN address, HTTPS | Everything in §1–§7 |
+| **Webhook** | Separate port, may be exposed to the internet | Only §8 (`POST /hooks/{siteId}`) |
+
+The executor has **no HTTP routes**. The server and the executor talk only through
+MySQL (the `jobs` table).
+
+### Access levels
+
+| Level | Meaning |
+|---|---|
+| `public` | No session needed |
+| `pending` | Half-finished login / sign-up / reset (password step done, 2FA step not yet) |
+| `user` | Logged-in account, any role |
+| `admin` | Logged-in account with `role = 'admin'`. **Anyone else gets `404`**, so admin routes look like they don't exist |
+| `reauth` | Also needs a re-authentication within the last 5 minutes (see `POST /reauth`) |
+| `signed` | Webhook HMAC signature, no session |
+
+### Site ownership
+
+- Every route with `{siteId}` under `/sites/…` loads the site with
+  `loadOwnSite(ctx, siteId)` (`WHERE id = ? AND owner_id = ?`), **for admins too**.
+- Not found **and** not yours both answer **`404`**. Nobody can tell whether a site
+  belongs to someone else.
+- Admins reach other users' sites **only** through `/admin/accounts/{userId}/sites/…`
+  (usage + start/stop/restart, §6).
+
+### Requests
+
+- All IDs (`{siteId}`, `{userId}`, …) are positive integers. Anything else is `404`.
+- `GET` never changes anything.
+- Every non-`GET` request needs:
+  - the CSRF token in the `X-CSRF-Token` header (HTMX sends it via `hx-headers`) or a
+    `csrfToken` form field;
+  - an `Origin` header matching the dashboard's own origin.
+  Missing or wrong → `403`.
+- Bodies are `application/x-www-form-urlencoded`, except file uploads
+  (`multipart/form-data`) and webhooks (`application/json`).
+- Default body limit 64 KiB (uploads and webhooks have their own limits).
+- Field names are camelCase.
+
+### Responses
+
+The dashboard is server-rendered HTML with HTMX:
+
+| Kind | When | Body |
+|---|---|---|
+| **Page** | Normal browser request | Full HTML document |
+| **Fragment** | Request has `HX-Request: true` | Only the piece of HTML being swapped |
+| **Redirect** | After a successful create / login / delete | `303 See Other` + `Location`; for HTMX requests `200` + `HX-Redirect` header |
+| **SSE stream** | Live logs | `text/event-stream` |
+
+Common status codes:
+
+| Code | Meaning |
+|---|---|
+| `200` | OK (page or fragment) |
+| `202` | A job was queued (start, stop, deploy, …); the fragment shows the new state |
+| `303` | Redirect after success |
+| `400` | Action doesn't apply to this site (e.g. *Check for update* on a site without repo) |
+| `401` | Re-authentication needed: fragment with the re-auth dialog, `HX-Trigger: reauthRequired` |
+| `403` | CSRF/Origin check failed, site limit reached, or new sites blocked |
+| `404` | Not found, not yours, or admin route for a non-admin |
+| `409` | Conflict: another job is running for this site, port just taken, range change blocked |
+| `413` | Upload or body too large |
+| `422` | Validation failed: the form fragment comes back with an error next to each bad field |
+| `429` | Rate limited (`Retry-After` header) |
+| `507` | Not enough free space on the NAS for an upload |
+
+- Error pages are generic, never stack traces.
+- Toast messages are sent with `HX-Trigger: {"toast": "…"}`.
+- Every state-changing route writes an **audit log** entry (who, what, site, IP).
+
+### Security headers on every response
+
+`Content-Security-Policy` (strict, no inline scripts/styles),
+`Strict-Transport-Security`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
+`Cache-Control: no-store` on everything except `/static/*`.
+
+---
+
+## 1. Public & authentication
+
+### `GET /login` — `public`
+Login page. Already logged in → `303 /`.
+
+### `POST /login` — `public` · rate-limited per IP and username
+| Field | Type | Rules |
+|---|---|---|
+| `username` | string | required |
+| `password` | string | required |
+
+- **Success:** creates a short-lived `pending` state (5 min) → `303 /login/2fa`.
+- **Failure:** `200` login page with the generic message "Invalid username or password".
+  Same message and timing whether the user exists or not.
+- Locked account → same generic message. Too many attempts → `429`.
+
+### `GET /login/2fa` — `pending`
+TOTP code form.
+
+### `POST /login/2fa` — `pending` · rate-limited
+| Field | Type | Rules |
+|---|---|---|
+| `code` | string | 6 digits |
+
+- **Success:** new session (`__Host-session` cookie, ID rotated) → `303 /`.
+- **Failure:** `200` form with "Invalid code". After 5 failures the pending state is
+  dropped → back to `/login`.
+
+### `POST /logout` — `user`
+Deletes the session → `303 /login`.
+
+### `POST /reauth` — `user` · rate-limited
+| Field | Type | Rules |
+|---|---|---|
+| `password` | string | either `password` … |
+| `code` | string | … or a 6-digit TOTP `code` |
+
+- **Success:** marks the session as re-authenticated for 5 minutes → `200` fragment that
+  closes the dialog, `HX-Trigger: reauthDone` (the original action is then retried).
+- **Failure:** `422` dialog with error.
+
+### `GET /register?invite={token}` — `public`
+- Valid invite → sign-up page (shows the invite label and expiry).
+- No / invalid / used / expired / revoked invite → `200` "AutoHoster is invite-only.
+  Ask an admin for an invite link." (same page for every invalid case).
+
+### `POST /register/check/username` — `public` · rate-limited
+| Field | Type | Rules |
+|---|---|---|
+| `invite` | string | must be valid, else `404` |
+| `username` | string | |
+
+Returns a fragment: "✔ available" or the error (format, reserved, taken).
+
+### `POST /register` — `public` · rate-limited
+| Field | Type | Rules |
+|---|---|---|
+| `invite` | string | valid invite token |
+| `username` | string | `^[a-z0-9][a-z0-9_-]{2,31}$`, not reserved, not taken |
+| `password` | string | 12–128 chars, not on the common-password list |
+| `passwordRepeat` | string | equals `password` |
+
+- **Success:** creates the account with `status = 'setup'`, `max_sites = 0` →
+  `pending` state → `303 /register/2fa`.
+- **Failure:** `422` form with errors. Invalid invite → the invite-only page.
+
+### `GET /register/2fa` — `pending`
+2FA setup page: QR code (SVG, generated server-side), the secret as text for manual
+entry, and a code field.
+
+### `POST /register/2fa` — `pending`
+| Field | Type | Rules |
+|---|---|---|
+| `code` | string | 6 digits, valid for the new secret |
+
+- **Success:** account → `active`, invite marked used, session created → `303 /`.
+- **Failure:** `422` with "Invalid code".
+- Unfinished sign-ups are deleted after 1 hour.
+
+### `GET /reset?token={token}` — `public`
+Account reset page (from an admin-issued reset link). Invalid/expired → generic
+"link not valid" page.
+
+### `POST /reset` — `public` · rate-limited
+| Field | Type | Rules |
+|---|---|---|
+| `token` | string | valid reset token |
+| `password` | string | 12–128 chars, not common |
+| `passwordRepeat` | string | equals `password` |
+
+**Success:** password set → `pending` → `303 /reset/2fa`. **Failure:** `422`.
+
+### `GET /reset/2fa` · `POST /reset/2fa` — `pending`
+Same as `/register/2fa`. On success the reset token is used up, all old sessions are
+gone, and a new session is created → `303 /`.
+
+### `GET /static/{file}` — `public`
+Embedded assets (`htmx.min.js`, `htmx-sse.js`, `tokens.css`, `app.css`). File names carry
+a content hash; `Cache-Control: public, max-age=31536000, immutable`. Unknown → `404`.
+
+### `GET /healthz` — `public` (bound to localhost only)
+`200 text/plain` `ok` when MySQL is reachable and the NAS marker file exists, otherwise
+`503` with a one-word reason (`db`, `nas`). No other details.
+
+---
+
+## 2. Sites — list & create (`user`)
+
+### `GET /` — `user`
+Site list page with the logged-in account's **own** sites only (admins too).
+
+### `GET /sites/rows` — `user`
+Table body fragment, polled every 5 s.
+
+| Query | Type | Rules |
+|---|---|---|
+| `sort` | string | `name` \| `status` \| `port` \| `type` \| `lastUpdate` \| `cpu` \| `memory` \| `uptime` (default `name`) |
+| `dir` | string | `asc` \| `desc` |
+| `q` | string | optional filter on name, ≤ 64 chars |
+| `status` | string | optional: `up` \| `down` \| `deploying` \| `stopped` \| `unknown` |
+
+Returns `<tr>` rows plus the summary bar (`HX-Trigger` updates the counts).
+
+### `GET /sites/new` — `user`
+"Host a new site" form. If the site limit is reached or new sites are blocked, the page
+shows the reason and the form is disabled.
+
+### `GET /sites/new/type-fields?type={siteType}` — `user`
+Fragment with the settings for one site type, pre-filled with defaults.
+`siteType`: `static` \| `python_gunicorn` \| `python_uvicorn` \| `nodejs` \| `php` \|
+`custom_dockerfile` \| `compose` (`compose` only for admins, else `422`).
+
+### `POST /sites/new/check/{field}` — `user` · rate-limited
+Live check of one field while typing. `{field}`: `repoUrl` \| `name` \| `folderName` \|
+`port` \| `typeSettings`. Body: the whole form (same fields as `POST /sites`), so checks
+can depend on each other.
+
+Returns a fragment with "✔ …" (e.g. "Reachable · default branch main",
+"Empty → next free port 8106") or the error. `repoUrl` runs `git ls-remote` (15 s
+timeout, stricter rate limit).
+
+### `POST /sites/new/check` — `user`
+Runs **all** checks on the whole form.
+- **All OK:** `200` confirmation fragment with the final values, including the port that
+  will be used, and a one-time `confirmToken` (valid 10 min, bound to these values).
+- **Errors:** `422` form fragment with errors.
+
+### `POST /sites/new/deploy-key` — `user` · Phase 2
+Generates an Ed25519 key pair for a private repo **before** the site exists.
+Returns a fragment with the **public** key and a hidden `draftKeyId`. The private key is
+kept encrypted server-side for 1 hour, bound to the session.
+
+### `POST /sites` — `user`
+Creates the site. All checks run again inside one transaction (site limit, block flag,
+names, folder, port lock).
+
+| Field | Type | Required | Rules |
+|---|---|---|---|
+| `confirmToken` | string | yes | from `POST /sites/new/check`, values must match |
+| `repoUrl` | string | no | empty = no repo; else `https://`, `ssh://` or `git@host:path`, ≤ 512 chars, reachable |
+| `name` | string | yes | 1–64 chars, letters/digits/space/`-`/`_`, unique per owner |
+| `folderName` | string | yes | `^[a-z0-9][a-z0-9-]{0,62}$`, unique on the NAS, NAS mounted |
+| `port` | int | no | empty = auto; else inside the range, free, not deny-listed |
+| `siteType` | string | yes | see `type-fields` |
+| *type settings* | | per type | see table below |
+| `branch` | string | no | default: repo's default branch; `git check-ref-format` |
+| `containerPort` | int | no | 1–65535, default from site type |
+| `healthCheckPath` | string | no | starts with `/`, ≤ 255 chars, default `/` |
+| `dataMountPath` | string | no | absolute container path, default `/data` |
+| `autoDeploy` | bool | no | default `true`; forced `false` without repo |
+| `draftKeyId` | string | no | Phase 2, private repos |
+
+Type settings (only the ones for the chosen type are read):
+
+| Field | Types | Rules |
+|---|---|---|
+| `webRoot` | static, php | relative path inside the folder |
+| `buildCommand` | static, nodejs | optional, safe command chars only (§6.1), ≤ 256 |
+| `outputFolder` | static | relative path |
+| `pythonVersion` | python_* | from the fixed list |
+| `requirementsFile` | python_* | relative path, default `requirements.txt` |
+| `appEntry` | python_* | `^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$` |
+| `workers` | python_* | 1–32 |
+| `nodeVersion` | nodejs | from the fixed list |
+| `installCommand` | nodejs | safe command chars, default `npm ci` |
+| `startCommand` | nodejs | safe command chars, default `npm start` |
+| `phpVersion` | php | from the fixed list |
+| `composerInstall` | php | bool |
+| `dockerfilePath` | custom_dockerfile | relative path, default `Dockerfile` |
+| `composeFile` | compose | relative path, default `compose.yaml` (admins only) |
+| `composeService` | compose | `^[a-z0-9][a-z0-9_.-]{0,62}$` |
+| `composePort` | compose | 1–65535 |
+
+- **Success:** site row inserted, first `deploy` job queued → redirect to
+  `/sites/{siteId}` (live clone/build log).
+- `403` limit reached / blocked · `409` port just taken · `422` invalid or
+  `confirmToken` mismatch.
+
+---
+
+## 3. One site (`user`, own sites only)
+
+### `GET /sites/{siteId}` — `user`
+Site detail page: header with status and buttons, info block, usage tiles, deployments,
+live log, activity. Sites without repo also get the Files panel.
+
+### `GET /sites/{siteId}/status` — `user`
+Fragment: status pill + action buttons (enabled/disabled by state). Polled every 5 s.
+
+### `GET /sites/{siteId}/metrics?range={range}` — `user`
+`range`: `1h` (default) \| `24h` \| `7d`. Fragment: CPU, memory, network (Gbps), data size
+tiles with inline SVG sparklines.
+
+### `GET /sites/{siteId}/activity?page={n}` — `user`
+Fragment: this site's audit entries (including admin start/stop/restart).
+
+### `GET /sites/{siteId}/dockerfile` — `user`
+Fragment: the Dockerfile that is built (generated or custom), escaped, in a `<pre>`.
+
+### `GET /sites/{siteId}/edit` — `user`
+Edit form: same fields as create, `folderName` read-only.
+
+### `POST /sites/{siteId}` — `user` (+ `reauth` when changing repo URL or deploy key)
+Updates the site. Same fields and rules as `POST /sites`, minus `folderName` and
+`confirmToken`.
+- Port change → restart queued. Site type / type settings change → rebuild queued.
+- Adding a repo to a site without one needs `confirmReplaceFiles=true` (folder contents
+  will be replaced by the repo).
+- `200` page with toast · `409` port taken / job running · `422` invalid.
+
+### `POST /sites/{siteId}/delete` — `user` + `reauth`
+| Field | Type | Rules |
+|---|---|---|
+| `confirmName` | string | must equal the site's name |
+
+Stops and removes the container → redirect to `/`. (Whether files/data are removed or
+archived is an open question in PLANNING.md §11.)
+
+### Actions — all `user`, all return `202` + status fragment
+
+| Route | Applies to | Does |
+|---|---|---|
+| `POST /sites/{siteId}/check` | sites **with** repo | `git fetch`; new commit → deploy queued, else fragment "Already up to date (`abc1234`)" (`200`) |
+| `POST /sites/{siteId}/rebuild` | sites **without** repo | Build from current folder contents, then restart |
+| `POST /sites/{siteId}/start` | all | Start container (clears `stopped_by_admin`) |
+| `POST /sites/{siteId}/stop` | all | Stop container |
+| `POST /sites/{siteId}/restart` | all | Restart without rebuilding |
+
+No body. `400` if the action doesn't apply, `409` if a job for this site is already running.
+
+### Deployments
+
+| Route | Input | Returns |
+|---|---|---|
+| `GET /sites/{siteId}/deployments?page={n}` | `page` ≥ 1 | Fragment: deployments table (20 per page) |
+| `GET /sites/{siteId}/deployments/{deploymentId}/logs` | — | Fragment: stored build log lines |
+| `GET /sites/{siteId}/deployments/{deploymentId}/logs/stream` | — | **SSE** while the build runs: `event: line` (`data:` escaped text), then `event: done` (`data: healthy` \| `failed`) |
+| `POST /sites/{siteId}/deployments/{deploymentId}/rollback` *(Phase 3)* | — | `202`: rollback job queued; `400` if image no longer kept |
+
+### `GET /sites/{siteId}/logs/stream?tail={n}` — `user`
+**SSE** of the container's stdout/stderr. `tail`: 0–500 (default 100).
+Events: `event: line` with `data: {"t":"05:10:31","s":"stdout","l":"…"}` (JSON, text
+escaped on render). Stream ends when the container stops or after 30 min (client
+reconnects).
+
+### Env vars — Phase 2, `user` + `reauth`
+
+| Route | Input | Returns |
+|---|---|---|
+| `GET /sites/{siteId}/env` | — | Fragment: variable **names only** |
+| `POST /sites/{siteId}/env` | `name` (`^[A-Z_][A-Z0-9_]{0,63}$`), `value` (≤ 4 KiB) | Fragment with updated name list; value encrypted, never returned; restart offered |
+| `POST /sites/{siteId}/env/delete` | `name` | Fragment with updated name list |
+
+### Webhook & deploy key — Phase 2, `user` + `reauth`
+
+| Route | Input | Returns |
+|---|---|---|
+| `POST /sites/{siteId}/webhook/rotate` | — | Fragment showing the webhook URL and the new secret **once** |
+| `POST /sites/{siteId}/deploy-key/rotate` | — | Fragment with the new **public** key |
+
+---
+
+## 4. Files — sites without repo only (`user`, own sites)
+
+All return `400` for sites that have a repository.
+
+### `GET /sites/{siteId}/files?page={n}` — `user`
+Fragment: the file map table (name, last uploaded, delete button), folders first,
+1 000 rows per page. Names only; files are never opened.
+
+### `POST /sites/{siteId}/files` — `user` · rate-limited
+`multipart/form-data`, streamed to disk.
+
+| Part | Type | Rules |
+|---|---|---|
+| `mode` | string | `merge` (default) \| `replace` |
+| `stripTopFolder` | bool | default `true` (folder uploads) |
+| `rebuildAfter` | bool | default `false` |
+| `paths` | string, repeated | relative path of each file, same order as `files` (from `webkitRelativePath`) |
+| `files` | file, repeated | the files |
+
+Limits: 100 MiB per file, 1 GiB per upload, 5 000 files (defaults). Paths validated per
+§9.9 and written through `os.Root`.
+
+- **Success:** `200` updated table fragment + toast "Uploaded 12 files (3.1 MiB)";
+  rebuild queued if asked (`202`).
+- `413` too large · `422` invalid paths (fragment lists the rejected ones; nothing is
+  written in `replace` mode) · `507` not enough NAS space.
+
+### `POST /sites/{siteId}/files/delete` — `user`
+| Field | Type | Rules |
+|---|---|---|
+| `path` | string | relative path, same rules as uploads, not the root |
+
+- **Success:** `200` empty body (HTMX removes the row) + toast "Deleted css/ (12 files)".
+- `404` path doesn't exist.
+
+---
+
+## 5. My account (`user`)
+
+### `GET /account` — `user`
+Page: username, role (read-only), site limit, 2FA status, active sessions,
+notification settings (Phase 5).
+
+### `POST /account/password` — `user`
+| Field | Type | Rules |
+|---|---|---|
+| `currentPassword` | string | must match |
+| `newPassword` | string | 12–128 chars, not common |
+| `newPasswordRepeat` | string | equals `newPassword` |
+
+`200` toast; all **other** sessions are logged out. `422` on errors.
+
+### `POST /account/2fa/reset` — `user` + `reauth`
+Starts 2FA re-enrolment → fragment with a new QR code and secret.
+
+### `POST /account/2fa/confirm` — `user`
+| Field | Type | Rules |
+|---|---|---|
+| `code` | string | 6 digits, valid for the new secret |
+
+`200` → new secret active, other sessions logged out. `422` invalid code.
+
+### `POST /account/sessions/{sessionPublicId}/revoke` — `user`
+Ends one of the user's own sessions (`sessionPublicId` is a random public ID, not the
+token). Returns the updated sessions fragment.
+
+### `POST /account/sessions/revoke-all` — `user`
+Ends all sessions except the current one. Returns the updated fragment.
+
+### `POST /account/notifications` — `user` · Phase 5
+| Field | Type | Rules |
+|---|---|---|
+| `emailEnabled` | bool | |
+| `email` | string | required if `emailEnabled`; stored only then |
+| `discordEnabled` | bool | |
+| `discordWebhookUrl` | string | `https://discord.com/api/webhooks/…` only; encrypted, never shown again |
+| `events` | string, repeated | `siteDown` \| `deployFailed` \| `stoppedByAdmin` \| `dataSizeWarning` |
+
+`200` toast · `422` invalid.
+
+### `GET /audit` — `user`
+Audit log page.
+
+| Query | Type | Rules |
+|---|---|---|
+| `page` | int | ≥ 1 |
+| `action` | string | optional filter |
+| `siteId` | int | optional, own sites only |
+| `from`, `to` | date | optional, UTC |
+
+Users see their own entries (including admin actions on their sites). Admins
+additionally see account-level events (§4.5), never file paths of others' sites.
+
+---
+
+## 6. Admin (`admin`, everyone else gets `404`)
+
+### Accounts & invites
+
+| Route | Access | Input | Returns |
+|---|---|---|---|
+| `GET /admin/accounts` | admin | query `filter` = `all` \| `waiting` (limit 0) \| `disabled` | Page: invite list + account list |
+| `POST /admin/invites` | admin + reauth | `label` (≤ 64, optional), `validDays` (1–30, default 7) | Fragment showing the invite link **once** + updated invite list |
+| `POST /admin/invites/{inviteId}/revoke` | admin | — | Updated invite row; `409` if already used |
+
+### User profile
+
+| Route | Access | Input | Returns |
+|---|---|---|---|
+| `GET /admin/accounts/{userId}` | admin | — | Profile page: account info, site limit, block flag, actions, usage table |
+| `GET /admin/accounts/{userId}/sites/rows` | admin | — | Fragment: usage rows (name, port, status, CPU, memory, net Gbps, data size, uptime, restarts, ⚠). Polled every 5 s. **Nothing else about the sites** |
+| `POST /admin/accounts/{userId}/limit` | admin + reauth | `maxSites` (0–1000) | Updated profile header fragment |
+| `POST /admin/accounts/{userId}/block` | admin | `blocked` (bool) | Updated profile header fragment |
+| `POST /admin/accounts/{userId}/reset` | admin + reauth | — | Fragment with a one-time **reset link** (shown once, valid 24 h); user logged out everywhere |
+| `POST /admin/accounts/{userId}/disable` | admin + reauth | — | Updated header; all the user's sessions ended; sites keep running |
+| `POST /admin/accounts/{userId}/enable` | admin | — | Updated header |
+| `POST /admin/accounts/{userId}/delete` | admin + reauth | `confirmUsername` (must match) | Account deleted, all its sites stopped and **archived** (files kept) → redirect to `/admin/accounts` |
+
+All account actions on an **admin** account → `404` (admins are managed in MySQL).
+
+### Other users' sites — usage & control only
+
+| Route | Access | Input | Returns |
+|---|---|---|---|
+| `POST /admin/accounts/{userId}/sites/{siteId}/start` | admin | — | `202` updated usage row; clears `stopped_by_admin` |
+| `POST /admin/accounts/{userId}/sites/{siteId}/stop` | admin | — | `202` updated usage row; sets `stopped_by_admin` |
+| `POST /admin/accounts/{userId}/sites/{siteId}/restart` | admin | — | `202` updated usage row |
+
+- `{siteId}` must belong to `{userId}`, else `404`.
+- `409` if a job for the site is already running.
+- The owner sees each action in their site's activity.
+- There are **no** admin routes for another user's files, data, logs, env vars,
+  settings, deployments, edit, rebuild or delete.
+
+### Archived sites
+
+| Route | Access | Input | Returns |
+|---|---|---|---|
+| `GET /admin/archived` | admin | `page` | Page: name, former owner, type, archived date |
+| `POST /admin/archived/{siteId}/transfer` | admin + reauth | `targetUsername` | Site given to that account, new free port, status `stopped` → updated list. `409` target's limit full or blocked, `422` unknown user |
+
+### Settings
+
+| Route | Access | Input | Returns |
+|---|---|---|---|
+| `GET /admin/settings` | admin | — | Page: port range + used / free counts |
+| `POST /admin/settings/port-range` | admin + reauth | `start`, `end` (1024–65535, `start ≤ end`, no deny-listed ports) | `200` saved; `409` fragment listing sites outside the new range (name, port, owner username) with a *Reassign* button |
+| `POST /admin/settings/port-range/reassign` | admin + reauth | `start`, `end` | Moves listed sites to free ports in the new range, queues restarts → `202` |
+| `POST /admin/settings/limits` *(Phase 2)* | admin + reauth | `defaultCpus` (0.1–16), `defaultMemoryMiB` (64–65536), `defaultPids` (32–4096), `dataWarnMiB` | `200` saved |
+| `POST /admin/settings/smtp` *(Phase 5)* | admin + reauth | `host`, `port`, `username`, `password` (encrypted), `from`, `tls` | `200` saved; password never shown again |
+| `POST /admin/settings/smtp/test` *(Phase 5)* | admin | `to` | `200` "Test e-mail sent" or error |
+
+---
+
+## 7. HTMX polling & SSE summary
+
+| Route | Type | Interval |
+|---|---|---|
+| `GET /sites/rows` | poll | 5 s |
+| `GET /sites/{siteId}/status` | poll | 5 s |
+| `GET /sites/{siteId}/metrics` | poll | 15 s |
+| `GET /admin/accounts/{userId}/sites/rows` | poll | 5 s |
+| `GET /sites/{siteId}/logs/stream` | SSE | live |
+| `GET /sites/{siteId}/deployments/{deploymentId}/logs/stream` | SSE | live |
+
+Polling pauses while the browser tab is hidden. This is done by a small vendored script
+that cancels requests in `htmx:beforeRequest`, because HTMX's filter expressions
+(`every 5s [condition]`) need `eval`, which the CSP forbids.
+
+---
+
+## 8. Webhook listener (separate port)
+
+### `POST /hooks/{siteId}` — `signed` · rate-limited per IP · Phase 2
+
+| Header | Rules |
+|---|---|
+| `X-Hub-Signature-256` | `sha256=<hex>` HMAC of the raw body with the site's webhook secret; compared in constant time |
+| `X-GitHub-Event` | `push` handled, `ping` answered, others ignored |
+| `Content-Type` | `application/json` |
+
+Body: the Git host's push payload, ≤ 1 MiB. Only `ref` and `after` (commit SHA) are used.
+
+| Response | When |
+|---|---|
+| `202` `{"queued": true}` | Push to the site's branch, auto-deploy on → deploy job queued |
+| `200` `{"pong": true}` | `ping` event |
+| `204` | Valid, but ignored (other branch, auto-deploy off, other event) |
+| `401` | Bad or missing signature, **or** unknown site / site without repo (same answer, so site IDs can't be probed) |
+| `413` | Body over 1 MiB |
+| `429` | Rate limited |
+
+No session, no cookies, no CSRF (the signature replaces them). Nothing else is served on
+this port: every other path → `404`.

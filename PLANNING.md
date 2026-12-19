@@ -213,9 +213,9 @@ z-index value in the dashboard's CSS is a **CSS custom property (variable)**, ev
 it is used only once. Style rules never contain literal values.
 
 **Files**
-- `internal/web/static/tokens.css` holds **only** variables (`:root` plus the dark-theme
+- `backend/internal/web/static/tokens.css` holds **only** variables (`:root` plus the dark-theme
   override). It is the only file allowed to contain literal values.
-- `internal/web/static/app.css` holds all rules and may use **only** `var(--…)`, plus
+- `backend/internal/web/static/app.css` holds all rules and may use **only** `var(--…)`, plus
   keywords that aren't design values (`0`, `none`, `auto`, `inherit`, `100%`, …).
 
 **Naming:** custom properties use camelCase grouped by prefix, e.g. `--colorStatusUp`,
@@ -286,7 +286,7 @@ are built from smaller ones.
 .status-up     { color: var(--colorStatusUp); }
 ```
 
-**Enforced by a test (no npm/stylelint needed):** a Go test `internal/web/css_test.go`
+**Enforced by a test (no npm/stylelint needed):** a Go test `backend/internal/web/css_test.go`
 parses the CSS files and fails the build if:
 - `app.css` contains a literal colour (`#…`, `rgb(`, `hsl(`, named colours) or a length
   (`px`, `rem`, `em`, `ms`, …) other than `0`;
@@ -1090,39 +1090,52 @@ runtime account can't set or change `role` at all.
 
 ---
 
-## 8. Project Layout (proposed)
+## 8. Project Layout
+
+The folders exist in the repo (empty ones hold a `.gitkeep`). All Go code lives in
+`backend/`; the HTMX frontend is server-rendered from `backend/internal/web/`, so there
+is no separate frontend project. Every route is documented in
+[`backend/ROUTES.md`](backend/ROUTES.md).
 
 ```
 AutoHoster/
-├── cmd/autohoster/main.go        # subcommands: serve, executor, migrate, invite create, backup
-├── internal/
-│   ├── config/                   # env / TOML config loading + validation
-│   ├── db/                       # sqlc output, connection setup
-│   │   ├── migrations/           # goose SQL migrations
-│   │   └── queries/              # .sql files for sqlc
-│   ├── server/                   # chi router, handlers, middleware
-│   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting, reset links
-│   ├── authz/                    # roles, loadOwnSite, admin-only middleware
-│   ├── accounts/                 # invites, sign-up, accounts page, profiles (limit, disable, delete/transfer)
-│   ├── audit/                    # audit log writer
-│   ├── web/                      # templ components (.templ), SVG sparklines
-│   │   └── static/               # htmx.min.js, htmx-sse.js, tokens.css (variables), app.css (rules)
-│   ├── webhook/                  # signature verification per git host
-│   ├── poller/                   # git ls-remote polling loop
-│   ├── executor/                 # job loop, pipeline orchestration
-│   ├── monitor/                  # status checks + metrics sampling
-│   ├── sitetypes/                # site type definitions, settings validation,
-│   │   └── templates/            #   embedded Dockerfile templates per type
-│   ├── runtime/                  # RuntimeAdapter + docker/compose/systemd/pm2
-│   ├── gitops/                   # clone/fetch with deploy keys
-│   ├── sitefs/                   # SITES_ROOT path resolution + validation
-│   ├── sitefiles/                # uploads, file map listing, deletes (os.Root)
-│   ├── ports/                    # port range settings + free-port assignment
-│   ├── portproxy/                # built-in per-site port proxy (Phase 3 blue-green)
-│   ├── secrets/                  # AES-256-GCM encryption of secrets at rest
-│   ├── sitedata/                 # persistent data folders (create, mount, measure size)
-│   └── backup/                   # `autohoster backup`: encrypted DB dump + data copy to NAS
-├── deploy/                       # systemd units, example docker-compose for MySQL
+├── backend/
+│   ├── ROUTES.md                     # every HTTP route: access level, inputs, responses
+│   ├── cmd/autohoster/               # main.go: serve, executor, migrate, invite create, backup
+│   ├── internal/
+│   │   ├── config/                   # env / TOML config loading + validation
+│   │   ├── db/                       # sqlc output, connection setup
+│   │   │   ├── migrations/           # goose SQL migrations
+│   │   │   └── queries/              # .sql files for sqlc
+│   │   ├── server/                   # chi router, handlers, middleware
+│   │   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting, reset links
+│   │   ├── authz/                    # roles, loadOwnSite, admin-only middleware
+│   │   ├── accounts/                 # invites, sign-up, accounts page, profiles, archive/transfer
+│   │   ├── audit/                    # audit log writer
+│   │   ├── web/
+│   │   │   ├── components/           # templ components (.templ), SVG sparklines
+│   │   │   └── static/               # htmx.min.js, htmx-sse.js, tokens.css (variables), app.css (rules)
+│   │   ├── webhook/                  # webhook listener + signature verification per git host
+│   │   ├── poller/                   # git ls-remote polling loop
+│   │   ├── executor/                 # job loop, pipeline orchestration
+│   │   ├── monitor/                  # status checks + metrics sampling
+│   │   ├── sitetypes/                # site type definitions, settings validation
+│   │   │   └── templates/            # embedded Dockerfile templates per type
+│   │   ├── runtime/                  # RuntimeAdapter + docker/compose/systemd/pm2
+│   │   ├── gitops/                   # clone/fetch with deploy keys
+│   │   ├── sitefs/                   # SITES_ROOT path resolution + validation
+│   │   ├── sitefiles/                # uploads, file map listing, deletes (os.Root)
+│   │   ├── sitedata/                 # persistent data folders (create, mount, measure size)
+│   │   ├── ports/                    # port range settings + free-port assignment
+│   │   ├── portproxy/                # built-in per-site port proxy (Phase 3 blue-green)
+│   │   ├── secrets/                  # AES-256-GCM encryption of secrets at rest
+│   │   └── backup/                   # `autohoster backup`: encrypted DB dump + data copy to NAS
+│   └── test/
+│       └── integration/              # tests against real MySQL + Docker (incl. cross-account 404 tests)
+├── deploy/
+│   ├── systemd/                      # autohoster-serve, autohoster-executor, backup timer units
+│   ├── mysql/                        # schema accounts + column grants (§7)
+│   └── config/                       # example config file
 ├── PLANNING.md
 └── README.md
 ```
