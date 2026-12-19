@@ -118,8 +118,8 @@ All sites live side by side in one root folder on the NAS:
 - The folder **is** the git checkout. Docker builds from it; compose/systemd/PM2 run
   from it.
 - Updates use `git fetch` + `git reset --hard origin/<branch>`. `git clean` is **not**
-  run, so untracked local files (e.g. `.env`, `data/`) survive updates. Persistent site
-  data should live in Docker volumes or a git-ignored subfolder.
+  run, so untracked local files (e.g. `.env`) survive updates. Data a site writes at
+  runtime belongs in its **persistent data folder** (§3.1), not in the site folder.
 - AutoHoster's own data (deploy keys, logs, metrics) is never written into site folders.
 
 **NAS mount (AutoHoster runs on a separate machine)**
@@ -146,6 +146,51 @@ All sites live side by side in one root folder on the NAS:
   read-write only for the `hosted` share, nothing else exported to it.
 - NFS traffic is unencrypted by default: keep it on a trusted LAN/VLAN, or use NFSv4
   with Kerberos (`sec=krb5p`) for encryption and authentication.
+
+### 3.1 Persistent site data (on the AutoHoster server)
+
+Data a site writes while running (SQLite files, user uploads, caches, generated files)
+must survive git pulls, rebuilds, restarts and updates. It lives on the **AutoHoster
+server's local disk**, not on the NAS and not in the git checkout:
+
+```
+/var/lib/autohoster/data/
+├── 12/        ← persistent data of site id 12, mounted into its container at /data
+├── 13/
+└── ...
+```
+
+- Every site gets its own folder `/var/lib/autohoster/data/<siteId>/`, created on the
+  first deploy and **bind-mounted** into the container at `/data` (mount path
+  changeable under Advanced). The site's code writes there.
+- A git pull, rebuild, restart, rollback, site type change or upload "Replace all" never
+  touches it. Only the site folder on the NAS is updated.
+- Named by site id, not folder name, so it can't collide or be guessed from names.
+- Folder mode `0700`, owned by the site container's (user-namespace-remapped) user.
+  One site's container can never mount another site's data folder.
+- **Size:** shown to the owner (site page) and to admins (usage only, §4.5). A per-site
+  size limit can be added later (e.g. XFS project quotas); for now the size is shown and
+  a warning appears above a threshold set by the admin.
+- **Nobody browses it in the UI**: not the owner, not admins. The owner's app reads and
+  writes it; AutoHoster only measures its size.
+- When a site is **archived** (owner account deleted), its data folder is kept untouched.
+- Static sites usually don't need it, but get one anyway (empty, 0 B) for consistency.
+
+### 3.2 Backups
+
+| What | Where it lives | Backed up by |
+|---|---|---|
+| Site folders (git checkouts, uploaded files) | NAS `hosted/` | **NAS automatic snapshots** |
+| Persistent site data | AutoHoster server `/var/lib/autohoster/data/` | Nightly copy to the NAS (below), then NAS snapshots |
+| AutoHoster's MySQL database | AutoHoster server | Nightly encrypted dump to the NAS, then NAS snapshots |
+| Encryption master key | AutoHoster server (`0600` key file) | Kept **separately** from the database backups (e.g. offline / password manager) |
+| Docker images | AutoHoster server | Not backed up: rebuilt from the site folder |
+
+- Persistent data and the database are **not** on the NAS, so the NAS snapshots don't
+  cover them on their own. A nightly job (`autohoster backup`, run by a systemd timer)
+  copies them to a separate NAS share (e.g. `backups/autohoster/`), encrypted with
+  `age` before they leave the server. The NAS then snapshots that share too.
+- Restore procedure to be written and tested once Phase 1 works.
 
 ---
 
@@ -296,6 +341,7 @@ Port         8100                                  Type      Python — Gunicorn
 Folder       /mnt/nas/hosted/this                  Container 3f9a2c1b7e04  (site-this)
 Last update  2026-12-18 14:02 UTC · a1b2c3d "Fix footer"
 Uptime       2 d 4 h · restarts 0                  Health    200 OK · 12 ms
+Data         /var/lib/autohoster/data/12 → /data · 240 MiB
 
 [Check for update]   [Start]   [Stop]   [Restart]
 
@@ -416,7 +462,7 @@ Site type      *  [ Python — Gunicorn (Flask, Django)        ▾ ]
   Python version  [ 3.13 ▾ ]     Requirements file [ requirements.txt ]
   WSGI app        [ app:app        ]  ✔        Workers [ 2 ]
 
-▸ Advanced  (branch, container port, health-check path, env vars,
+▸ Advanced  (branch, container port, health-check path, data mount path (/data), env vars,
              deploy key for private repos, auto-deploy on/off)
 
                                                             [ Check ]
@@ -528,13 +574,18 @@ AutoHoster has **multiple accounts**. Every site belongs to exactly one account.
 | Role | Can do |
 |---|---|
 | `user` | Create, manage and delete **only their own** sites, up to their **site limit**. Never sees, lists or affects anyone else's sites, files, logs, metrics or activity. |
-| `admin` | Manage their **own** sites like any user, plus: the **Accounts** page (create **invite links**, set each user's site limit, reset, disable, delete), the **Settings** page (port range) and the account-level audit log. |
+| `admin` | Manage their **own** sites like any user, plus: the **Accounts** page (create **invite links**, set each user's site limit, block new sites, reset, disable, delete), **usage and Start / Stop / Restart** of other users' sites on their profile, the **Archived sites** area, the **Settings** page (port range) and the account-level audit log. |
 
 **Admins don't see other users' sites in their site list.** The Sites page shows only
-the admin's own sites, exactly like for a user. The only place an admin sees anything
-about another user's sites is that user's **profile** (below), and there only the
-**number of sites, their names and their ports**. Never files, logs, metrics,
-deployments, settings or env vars, and no buttons to open or control them.
+the admin's own sites, exactly like for a user. The only place an admin sees another
+user's sites is that user's **profile** (below). There the admin sees, per site:
+**name, port, status, usage** (CPU, memory, network in Gbps, persistent data size,
+uptime, restart count) and can press **Start / Stop / Restart**, so they can spot a
+site that's causing problems and see whether a restart fixes it.
+
+Admins can **never** see a user's **files** (site folder or persistent data), logs,
+env vars, deploy keys, site settings, repo or deployments, and can't edit, rebuild,
+deploy or delete a user's site.
 
 **The admin role can only be set manually in MySQL.** There is no page, form, API
 endpoint or CLI flag that grants or removes it:
@@ -615,35 +666,70 @@ Accounts                         Filter: (•) All  ( ) Limit 0 — waiting  ( )
 #### User profile — `GET /admin/accounts/{id}` (admins only)
 
 ```
-← Accounts                                              sam · user · Active
+← Accounts                                                     sam · user · Active
 Registered 2026-12-10 · last login 2 h ago · 2FA on
 
-Site limit  [ 5 ] [ Save ]          [ Reset password / 2FA ]  [ Disable ]  [ Delete ]
+Site limit [ 5 ] [ Save ]   [x] Block new sites      [ Reset password / 2FA ] [ Disable ] [ Delete ]
 
-Sites (2 of 5)
-┌──────────────┬──────┐
-│ Name         │ Port │
-├──────────────┼──────┤
-│ portfolio    │ 8107 │
-│ recipes      │ 8106 │
-└──────────────┴──────┘
-Only names and ports are shown. Files, logs and settings of a user's sites are private.
+Sites (2 of 5)                                                     refreshes every 5 s
+┌───────────┬──────┬───────────┬────────┬─────────┬──────────────┬──────────┬─────────┬──────────┬───────────────────────────┐
+│ Name      │ Port │ Status    │ CPU    │ Memory  │ Net rx / tx  │ Data     │ Uptime  │ Restarts │                           │
+│           │      │           │        │         │ (Gbps)       │          │         │          │                           │
+├───────────┼──────┼───────────┼────────┼─────────┼──────────────┼──────────┼─────────┼──────────┼───────────────────────────┤
+│ portfolio │ 8107 │ ● Up      │ 0.3 %  │ 40 MiB  │ 0.001/0.000  │ 0 B      │ 4 d 2 h │ 0        │ [Start] [Stop] [Restart]  │
+│ recipes   │ 8106 │ ● Up      │ 97 %   │ 498 MiB │ 0.210/0.190  │ 1.2 GiB  │ 0 d 1 h │ 14 ⚠     │ [Start] [Stop] [Restart]  │
+└───────────┴──────┴───────────┴────────┴─────────┴──────────────┴──────────┴─────────┴──────────┴───────────────────────────┘
+Files, logs and settings of a user's sites are private and never shown here.
 ```
 
+- **Usage** comes from the same metrics sampler as the owner's view (§2), but only these
+  numbers are passed to the page. Rows that look like trouble (CPU or memory near the
+  limit, many restarts, down) are marked ⚠.
+- **Start / Stop / Restart** queue the same jobs the owner's buttons do. Stop asks for
+  confirmation. The owner sees it in their activity feed, e.g. "Admin stopped this site
+  (2026-12-19 14:02 UTC)". A site stopped by an admin stays stopped until the owner or
+  an admin starts it.
 - **Site limit:** any number ≥ 0. Lowering it below the user's current number of sites
   doesn't remove sites; the user just can't create more until they are under the limit.
+- **Block new sites:** the user keeps full control of their **existing** sites
+  (modify, update, start/stop, delete) but can't create new ones, whatever their limit.
+  **Host a new site** shows "Creating new sites is blocked for your account."
 - **Reset password / 2FA:** clears it, logs the user out everywhere and shows a one-time
   reset link.
 - **Disable:** the user can't log in and all their sessions end at once. Their sites keep
   running. **Enable** reverses it.
-- **Delete:** the admin must choose: **delete the user's sites too** (containers stopped,
-  folders removed from the NAS after a typed confirmation) or **transfer them** to another
-  account (the admin sees only names and ports in this dialog too).
+- **Delete:** the account is removed and **all its sites are stopped and archived**
+  (see below). **No files are deleted**: site folders on the NAS and persistent data on
+  the server stay where they are. Requires a typed confirmation of the username.
 - **Admin profiles have no action buttons:** admin accounts can't be disabled, deleted
   or reset from the site (that also happens in MySQL), so one compromised admin login
   can't lock out the others.
 - Sensitive account actions require re-entering the admin's password or TOTP (§9.2).
-- Every account action goes to the audit log.
+- Every account action and every admin start/stop/restart goes to the audit log.
+
+#### Archived sites — `GET /admin/archived` (admins only, hidden from everyone else)
+
+When an account is deleted, its sites move here: containers stopped and removed, images
+kept for a while, **site folder and persistent data kept untouched**.
+
+```
+Archived sites
+┌───────────┬───────────────┬──────────────┬────────────┬─────────────────────────┐
+│ Name      │ Former owner  │ Type         │ Archived   │                         │
+├───────────┼───────────────┼──────────────┼────────────┼─────────────────────────┤
+│ old-blog  │ alex          │ Static site  │ 2026-12-15 │ [Transfer to account…]  │
+└───────────┴───────────────┴──────────────┴────────────┴─────────────────────────┘
+```
+
+- Shows only name, former owner's username, site type and archive date. No files, no
+  logs, no settings.
+- The archived site's **port is released** back to the range; its **folder name stays
+  reserved** (its files still exist on the NAS).
+- **Transfer to account…** gives the site to an existing account (it counts against
+  that account's site limit, gets a free port and starts **stopped**). The new owner
+  then has normal access to it.
+- There is no "delete files" button: removing an archived site's files is done by hand
+  on the NAS / server.
 
 #### How site privacy is enforced
 
@@ -654,20 +740,25 @@ Only names and ports are shown. Files, logs and settings of a user's sites are p
 - Someone else's site answers **404 Not Found**, not 403, so nobody can tell it exists.
 - This covers every route: site pages, all buttons, files (list/upload/delete), log
   streams (SSE), metrics, deployments, rollbacks and the "Check" endpoints of the form.
-- The admin profile page uses a separate query that returns **only** `name` and
-  `host_port` (`ListSiteNamesAndPortsForOwner`). Its result type has no other fields, so
-  a template can't accidentally show more.
+- Admin access to other users' sites goes **only** through separate admin routes:
+  - `GET /admin/accounts/{uid}` uses `ListSiteUsageForOwner`, whose result type has only
+    name, port, status and usage numbers, so a template can't accidentally show more;
+  - `POST /admin/accounts/{uid}/sites/{sid}/start|stop|restart` uses
+    `loadSiteForAdminControl`, which can only queue those three job types.
+  No admin route reads site folders, data, logs, env vars or settings.
 - Name checks don't leak other users' sites: project names are unique **per user**.
   Folder names must be unique on the NAS, but a taken folder name only says
   "Folder name not available", without saying whose it is.
 - Jobs are created only after `loadOwnSite`, so nobody can queue a job for a site that
   isn't theirs.
-- The **site limit** is checked inside the create transaction (`SELECT max_sites FROM
-  users WHERE id = ? FOR UPDATE` + count of own sites), so parallel requests can't
-  exceed it.
-- Audit log: users see their own entries. Admins see account-level events (invites,
-  sign-ups, logins, limit changes, disables, deletes) and site create/delete events with name and
-  port only. Never file paths or other details of other users' sites.
+- The **site limit** and **Block new sites** are checked inside the create transaction
+  (`SELECT max_sites, site_creation_blocked FROM users WHERE id = ? FOR UPDATE` + count
+  of own sites), so parallel requests can't get around them.
+- Audit log: users see their own entries, including admin actions on their sites.
+  Admins see account-level events (invites, sign-ups, logins, limit changes, blocks,
+  disables, deletes, archive/transfer), site create/delete events and admin
+  start/stop/restart, with site name and port only. Never file paths or other details
+  of other users' sites.
 - Automated tests: for every site route, account B (user **or admin**) requesting
   account A's site gets 404 and changes nothing.
 
@@ -801,6 +892,7 @@ CREATE TABLE users (
     reset_token_expires DATETIME(6)    NULL,
     invite_id           BIGINT UNSIGNED NULL,         -- invite used to register
     max_sites           INT UNSIGNED   NOT NULL DEFAULT 0, -- 0 until an admin raises it
+    site_creation_blocked BOOLEAN      NOT NULL DEFAULT FALSE, -- admin: may only manage existing sites
     failed_logins       INT UNSIGNED   NOT NULL DEFAULT 0,
     locked_until        DATETIME(6)    NULL,
     last_login_at       DATETIME(6)    NULL,
@@ -850,7 +942,9 @@ CREATE TABLE sessions (
 
 CREATE TABLE sites (
     id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    owner_id          BIGINT UNSIGNED NOT NULL,       -- the account that owns this site (§4.5)
+    owner_id          BIGINT UNSIGNED NULL,           -- the account that owns this site (§4.5); NULL only when archived
+    archived_at       DATETIME(6)    NULL,            -- set when the owner account was deleted
+    archived_owner    VARCHAR(64)    NULL,            -- former owner's username, for the Archived sites page
     name              VARCHAR(128)   NOT NULL,        -- unique per owner (see UNIQUE below)
     folder_name       VARCHAR(63)    NOT NULL UNIQUE, -- SITES_ROOT/<folder_name>, unique on the NAS
     repo_url          VARCHAR(512)   NULL,            -- NULL = no repo, manual files, never auto-updates
@@ -859,7 +953,10 @@ CREATE TABLE sites (
                            'php','custom_dockerfile','compose') NOT NULL,
     type_config       JSON           NOT NULL,        -- per-type settings (§6.1): versions, app entry, commands, web root...
     run_on            ENUM('docker','systemd','pm2') NOT NULL DEFAULT 'docker',
-    host_port         SMALLINT UNSIGNED NOT NULL UNIQUE, -- auto-assigned from settings port range
+    host_port         SMALLINT UNSIGNED NULL UNIQUE,  -- auto-assigned from settings port range; NULL when archived
+    data_mount_path   VARCHAR(255)   NOT NULL DEFAULT '/data', -- where /var/lib/autohoster/data/<id> is mounted
+    data_size_bytes   BIGINT UNSIGNED NULL,           -- measured by the monitor
+    stopped_by_admin  BOOLEAN        NOT NULL DEFAULT FALSE,
     container_port    SMALLINT UNSIGNED NULL,         -- port the app listens on inside container
     health_check_path VARCHAR(255)   NOT NULL DEFAULT '/',
     deploy_key        VARBINARY(4096) NULL,           -- encrypted SSH private key
@@ -867,7 +964,7 @@ CREATE TABLE sites (
     env_vars          BLOB           NULL,            -- encrypted JSON
     auto_deploy       BOOLEAN        NOT NULL DEFAULT TRUE, -- forced FALSE when repo_url IS NULL
     poll_interval_sec INT UNSIGNED   NULL,            -- NULL = webhook only
-    status            ENUM('unknown','up','down','deploying','stopped') NOT NULL DEFAULT 'unknown',
+    status            ENUM('unknown','up','down','deploying','stopped','archived') NOT NULL DEFAULT 'unknown',
     status_checked_at DATETIME(6)    NULL,
     container_id      VARCHAR(64)    NULL,
     started_at        DATETIME(6)    NULL,            -- for uptime
@@ -876,7 +973,8 @@ CREATE TABLE sites (
     last_deployed_at  DATETIME(6)    NULL,
     created_at        DATETIME(6)    NOT NULL,
     updated_at        DATETIME(6)    NOT NULL,
-    FOREIGN KEY (owner_id) REFERENCES users(id),     -- no cascade: deleting a user requires delete-or-transfer first
+    FOREIGN KEY (owner_id) REFERENCES users(id),     -- no cascade: sites are archived (owner_id = NULL) before the user row is deleted
+    CHECK (owner_id IS NOT NULL OR archived_at IS NOT NULL),
     UNIQUE KEY uq_sites_owner_name (owner_id, name),
     INDEX idx_sites_owner (owner_id)
 );
@@ -982,7 +1080,7 @@ GRANT SELECT, DELETE ON autohoster.users TO 'autohoster'@'localhost';
 GRANT INSERT (username, status, password_hash, totp_secret, invite_id, created_at)
       ON autohoster.users TO 'autohoster'@'localhost';           -- no role, no max_sites: defaults apply
 GRANT UPDATE (status, password_hash, totp_secret, reset_token_hash, reset_token_expires,
-              max_sites, failed_logins, locked_until, last_login_at)
+              max_sites, site_creation_blocked, failed_logins, locked_until, last_login_at)
       ON autohoster.users TO 'autohoster'@'localhost';
 GRANT SELECT, INSERT, UPDATE ON autohoster.invites TO 'autohoster'@'localhost';
 ```
@@ -996,7 +1094,7 @@ runtime account can't set or change `role` at all.
 
 ```
 AutoHoster/
-├── cmd/autohoster/main.go        # subcommands: serve, executor, migrate, invite create
+├── cmd/autohoster/main.go        # subcommands: serve, executor, migrate, invite create, backup
 ├── internal/
 │   ├── config/                   # env / TOML config loading + validation
 │   ├── db/                       # sqlc output, connection setup
@@ -1021,7 +1119,9 @@ AutoHoster/
 │   ├── sitefiles/                # uploads, file map listing, deletes (os.Root)
 │   ├── ports/                    # port range settings + free-port assignment
 │   ├── portproxy/                # built-in per-site port proxy (Phase 3 blue-green)
-│   └── secrets/                  # AES-256-GCM encryption of secrets at rest
+│   ├── secrets/                  # AES-256-GCM encryption of secrets at rest
+│   ├── sitedata/                 # persistent data folders (create, mount, measure size)
+│   └── backup/                   # `autohoster backup`: encrypted DB dump + data copy to NAS
 ├── deploy/                       # systemd units, example docker-compose for MySQL
 ├── PLANNING.md
 └── README.md
@@ -1196,6 +1296,12 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
 - [ ] MySQL accounts: separate migrate and runtime accounts, column grants without
       `role`, admin-delete trigger
 - [ ] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
+- [ ] Admin tools on user profile: per-site usage + Start / Stop / Restart, Block new
+      sites; delete account → sites stopped and moved to **Archived sites** (files kept),
+      transfer archived sites to another account (§4.5)
+- [ ] Persistent data folder per site on the server, mounted at `/data`, size shown (§3.1)
+- [ ] `autohoster backup` + systemd timer: encrypted MySQL dump and persistent data to
+      a NAS share (§3.2)
 - [ ] Settings page (admins): port range stored in MySQL
 - [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port,
       site type dropdown with per-type settings; live + server-side checks, confirm step,
@@ -1230,7 +1336,16 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
 - [ ] Optional "run on host" (`systemd` / `pm2`) for Python and Node.js sites
 - [ ] More site types as templates (Go, Ruby, Java, .NET)
 
-### Phase 5 — Multi-Host
+### Phase 5 — Notifications
+- [ ] Per-user notification settings, **user's choice**: e-mail and/or Discord
+      (site down, deploy failed, site stopped by an admin, data size warning)
+- [ ] E-mail: optional, opt-in address per user (stored only if the user enables it),
+      admin configures SMTP in Settings
+- [ ] Discord: user pastes a Discord webhook URL (encrypted at rest, never shown again)
+- [ ] Notifications sent by a queue in the executor, with rate limiting so a flapping
+      site doesn't spam
+
+### Phase 6 — Multi-Host
 - [ ] Executor as remote agent (outbound connection to server, mutual TLS)
 - [ ] Assign sites to hosts
 - [ ] Optional: gVisor runtime for user sites
@@ -1239,6 +1354,10 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
 
 ## 11. Open Questions
 
+- **Databases for hosted sites** (MySQL / Postgres / Redis per site?): to be discussed
+  later.
+- When an **owner deletes their own site**: remove its files and data, or archive it
+  like a deleted account's sites?
 - Which NAS (Synology, TrueNAS, Unraid, …)? This decides how the NFS export and
   UID mapping are set up.
 - Git hosts to support: GitHub only, or also GitLab / Gitea?
