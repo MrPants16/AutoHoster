@@ -18,7 +18,7 @@ first-class requirement, not an afterthought.
 | Database | **MySQL 8.0+** | 8.0+ needed for `SELECT … FOR UPDATE SKIP LOCKED` (job queue) |
 | Frontend | **HTMX** | Server-rendered HTML from Go, no SPA |
 | Templates | `templ` (typed Go templates) | Fallback: standard `html/template` |
-| Styling | Own small CSS file (~300 lines), no framework | Clean, compact, data-dense tables; light/dark via `prefers-color-scheme` |
+| Styling | Own small CSS, no framework | Clean, compact, data-dense tables; light/dark via `prefers-color-scheme`; **every value is a CSS variable** (§4.0) |
 | Charts | Server-rendered inline SVG sparklines (Go) | No JS chart library |
 | Docker control | Official Go SDK `github.com/docker/docker/client` | Talks to `/var/run/docker.sock` |
 | Compose | `docker compose` CLI via `os/exec` | Compose v2 Go library possible later; its API is not stable |
@@ -158,6 +158,98 @@ works without JavaScript for reading; HTMX adds live refresh and buttons.
 - Times shown relative ("3 min ago") with the absolute UTC time in a `title` tooltip.
 - Light and dark theme follow the OS setting.
 - Network throughput displayed in **Gbps**.
+
+### 4.0 CSS rules — everything is a variable
+
+**Rule:** every colour, border, radius, spacing, font, size, shadow, transition and
+z-index value in the dashboard's CSS is a **CSS custom property (variable)**, even if
+it is used only once. Style rules never contain literal values.
+
+**Files**
+- `internal/web/static/tokens.css` holds **only** variables (`:root` plus the dark-theme
+  override). It is the only file allowed to contain literal values.
+- `internal/web/static/app.css` holds all rules and may use **only** `var(--…)`, plus
+  keywords that aren't design values (`0`, `none`, `auto`, `inherit`, `100%`, …).
+
+**Naming:** custom properties use camelCase grouped by prefix, e.g. `--colorStatusUp`,
+`--borderTable`, `--radiusSmall`, `--spaceM`, `--fontSizeSmall`. Composite variables
+are built from smaller ones.
+
+```css
+/* tokens.css */
+:root {
+  /* colours */
+  --colorBg: #ffffff;
+  --colorSurface: #f6f8fa;
+  --colorText: #1f2328;
+  --colorTextMuted: #59636e;
+  --colorBorder: #d1d9e0;
+  --colorLink: #0969da;
+  --colorStatusUp: #1a7f37;
+  --colorStatusDown: #d1242f;
+  --colorStatusDeploying: #9a6700;
+  --colorStatusStopped: #59636e;
+  --colorDanger: #d1242f;
+
+  /* borders */
+  --borderWidth: 1px;
+  --borderStyle: solid;
+  --borderDefault: var(--borderWidth) var(--borderStyle) var(--colorBorder);
+  --borderTable: var(--borderDefault);
+  --radiusSmall: 4px;
+  --radiusPill: 999px;
+
+  /* spacing */
+  --spaceXs: 2px;
+  --spaceS: 4px;
+  --spaceM: 8px;
+  --spaceL: 16px;
+
+  /* type (system fonts only, nothing loaded from outside) */
+  --fontSans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --fontMono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --fontSizeBase: 13px;
+  --fontSizeSmall: 12px;
+  --lineHeightBase: 1.4;
+
+  /* tables */
+  --tableRowHeight: 28px;
+  --tableCellPadding: var(--spaceS) var(--spaceM);
+
+  /* misc */
+  --shadowPanel: 0 1px 2px rgb(0 0 0 / 0.06);
+  --transitionFast: 120ms ease-out;
+  --zIndexToast: 100;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --colorBg: #0d1117;
+    --colorSurface: #151b23;
+    --colorText: #f0f6fc;
+    --colorTextMuted: #9198a1;
+    --colorBorder: #3d444d;
+    /* ...every colour overridden here, nowhere else */
+  }
+}
+
+/* app.css */
+.site-table td { padding: var(--tableCellPadding); border-bottom: var(--borderTable); height: var(--tableRowHeight); }
+.status-pill   { border-radius: var(--radiusPill); padding: var(--spaceXs) var(--spaceM); font-size: var(--fontSizeSmall); }
+.status-up     { color: var(--colorStatusUp); }
+```
+
+**Enforced by a test (no npm/stylelint needed):** a Go test `internal/web/css_test.go`
+parses the CSS files and fails the build if:
+- `app.css` contains a literal colour (`#…`, `rgb(`, `hsl(`, named colours) or a length
+  (`px`, `rem`, `em`, `ms`, …) other than `0`;
+- a `var(--x)` is used that isn't defined in `tokens.css`;
+- a variable is defined but never used (warning);
+- a colour variable is missing from the dark-theme override.
+
+Limitation: CSS variables can't be used inside `@media` conditions, so breakpoints are
+the one exception. They are kept in `tokens.css` as commented constants and used as
+literals in `@media` lines only.
 
 ### 4.1 Site list — `GET /`
 
@@ -695,7 +787,7 @@ AutoHoster/
 │   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting
 │   ├── audit/                    # audit log writer
 │   ├── web/                      # templ components (.templ), SVG sparklines
-│   │   └── static/               # htmx.min.js, htmx-sse.js, app.css
+│   │   └── static/               # htmx.min.js, htmx-sse.js, tokens.css (variables), app.css (rules)
 │   ├── webhook/                  # signature verification per git host
 │   ├── poller/                   # git ls-remote polling loop
 │   ├── executor/                 # job loop, pipeline orchestration
@@ -841,6 +933,7 @@ equivalent to root on the host, so it is treated as a high-value target.
 - [ ] MySQL connection (TLS), goose migrations, sqlc setup
 - [ ] Security baseline: login with argon2id + mandatory TOTP, sessions, CSRF, CSP,
       security headers, rate limiting, audit log
+- [ ] `tokens.css` + `app.css` with all values as CSS variables, plus the CSS lint test (§4.0)
 - [ ] `SITES_ROOT` config + safe folder handling + NAS mount check (marker file)
 - [ ] Settings page: port range stored in MySQL
 - [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port,
