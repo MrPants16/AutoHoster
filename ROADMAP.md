@@ -1,0 +1,314 @@
+# AutoHoster — Roadmap
+
+The step-by-step order for building AutoHoster. Each step builds on the ones before it
+and ends with a clear **Done when** check, so the project is runnable and tested after
+every step.
+
+- Design and reasons: [`PLANNING.md`](PLANNING.md) (§ numbers below point there)
+- HTTP routes: [`backend/ROUTES.md`](backend/ROUTES.md)
+
+---
+
+## Overview
+
+```
+Phase 1 (MVP)
+  0 Project setup ─▶ 1 CLI & config ─▶ 2 Database ─▶ 3 Crypto helpers
+        ─▶ 4 Web foundation ─▶ 5 Auth ─▶ 6 Admin accounts ─▶ 7 Settings & ports
+        ─▶ 8 Site storage ─▶ 9 Executor & jobs ─▶ 10 Site types & builds
+        ─▶ 11 Sites UI ─▶ 12 Files panel ─▶ 13 Monitoring & admin usage
+        ─▶ 14 Archive ─▶ 15 Server hardening & backups ─▶ 16 Security review & v0.1.0
+Phase 2  Automatic deploys, env vars, graphs, PHP
+Phase 3  Zero downtime
+Phase 4  More runtimes
+Phase 5  Notifications
+Phase 6  Multi-host
+```
+
+### Decisions needed before / during Phase 1
+
+| Decision | Needed by |
+|---|---|
+| Go module path (e.g. `github.com/<owner>/autohoster/backend`) | Step 0 |
+| Which NAS, to set up the NFS export and UID mapping | Step 8 |
+| When an owner deletes their own site: remove files and data, or archive it? | Step 11 |
+| License | Step 16 |
+
+---
+
+## Phase 1 — MVP
+
+### Step 0 — Project setup
+**Goal:** an empty project that builds, tests and lints the same way locally and in CI.
+
+- [ ] `backend/go.mod` (Go 1.24+), minimal `cmd/autohoster/main.go`
+- [ ] Install and pin tools: `templ`, `sqlc`, `goose`, `golangci-lint`, `govulncheck`, `gosec`
+- [ ] `Makefile` targets: `generate`, `build`, `test`, `test-integration`, `lint`, `vuln`
+- [ ] Local dev MySQL 8 via `deploy/dev/compose.yaml` (dev only, never used in production)
+- [ ] GitHub Actions: build, unit tests, lint, `govulncheck`, `gosec` on every push
+- [ ] `.golangci.yml` with naming rules (camelCase for unexported, PascalCase where Go requires it)
+
+**Done when:** `make build test lint vuln` passes locally and in CI.
+
+### Step 1 — CLI & config
+**Goal:** the binary knows its subcommands and refuses bad config.
+
+- [ ] Subcommands with the standard library `flag` package: `serve`, `executor`,
+      `migrate`, `invite create`, `backup` (stubs for now)
+- [ ] Config from env vars + optional TOML file (`deploy/config/autohoster.example.toml`):
+      DB DSNs, listen addresses, `SITES_ROOT`, data root, master key file, trusted proxies
+- [ ] Validation at startup with clear errors (missing key file, bad paths, wrong permissions)
+- [ ] `log/slog` logging, with secrets never logged
+
+**Done when:** each subcommand starts, prints its config summary (no secrets) and exits
+cleanly; invalid config fails with a readable message.
+
+### Step 2 — Database
+**Goal:** the full Phase 1 schema, with the MySQL-level protections in place. (§7)
+
+- [ ] `deploy/mysql/accounts.sql`: `autohoster_migrate` and `autohoster` accounts,
+      column-level grants (no write access to `users.role`)
+- [ ] goose migrations: `users`, `invites`, `settings`, `sessions`, `sites`,
+      `deployments`, `jobs`, `deploy_logs`, `site_metrics`, `audit_log`,
+      admin-delete trigger, `CHECK` constraints
+- [ ] sqlc queries + generated Go code; DB connection with TLS
+- [ ] Integration test harness against real MySQL
+- [ ] Tests: migrations up/down; runtime account **cannot** `INSERT`/`UPDATE` `role`;
+      deleting an admin row fails
+
+**Done when:** `autohoster migrate` builds the schema from scratch and all DB tests pass.
+
+### Step 3 — Crypto & security helpers
+**Goal:** small, well-tested building blocks used everywhere else. (§9.2, §9.7)
+
+- [ ] Master key loading (`0600` check), AES-256-GCM encrypt/decrypt
+- [ ] argon2id hash/verify (64 MiB, 3 iterations, 4 threads)
+- [ ] Random tokens (256-bit) + SHA-256 hashing for sessions, invites, reset links
+- [ ] TOTP generate/verify (with clock skew window)
+- [ ] Offline common-password list check
+
+**Done when:** unit tests cover all helpers, including wrong-key and tampered-data cases.
+
+### Step 4 — Web foundation
+**Goal:** a styled, hardened empty dashboard. (§4.0, §9.3)
+
+- [ ] chi router, two listeners (dashboard + webhook port, webhook returns 404 for now)
+- [ ] Middleware: security headers + strict CSP, body size limits, timeouts, panic
+      recovery, request logging, rate limiter, CSRF token + `Origin` check
+- [ ] templ setup, base layout (top bar), generic error pages
+- [ ] Static files embedded with content-hashed names; vendored `htmx.min.js`, `htmx-sse.js`
+- [ ] HTMX config for CSP (`allowEval: false`, `includeIndicatorStyles: false`, …)
+- [ ] `tokens.css` + `app.css` (every value a CSS variable) + the CSS lint test
+- [ ] Trusted-proxy handling for client IPs
+- [ ] `GET /healthz`
+
+**Done when:** the empty layout renders, header/CSP/CSRF tests pass and the CSS lint test passes.
+
+### Step 5 — Authentication
+**Goal:** people can join with an invite and log in with 2FA. (§4.5, §9.2)
+
+- [ ] `autohoster invite create` (CLI) for the first account
+- [ ] Register via invite: form, live username check, password rules, 2FA enrolment
+      (QR code as server-rendered SVG), invite used up on success
+- [ ] Login + 2FA step, lockout and rate limits, generic errors
+- [ ] Sessions in MySQL (`__Host-session`), ID rotation, idle/absolute timeouts, logout
+- [ ] Re-auth (`POST /reauth`, 5-minute window) for sensitive actions
+- [ ] Reset links (password + 2FA), `/reset` flow
+- [ ] My account page: change password, reset 2FA, sessions, log out everywhere
+- [ ] Audit log writer + `GET /audit` (own entries)
+- [ ] **Manual step:** promote the first account to admin with SQL
+
+**Done when:** invite → register → 2FA → login → logout works end to end; tests cover
+lockout, expired invites, session timeout, CSRF and reset links.
+
+### Step 6 — Admin: accounts & invites
+**Goal:** admins can invite people and manage accounts. (§4.5)
+
+- [ ] Role check middleware (non-admins get `404`)
+- [ ] Accounts page: invite list (create, revoke), account list with filters
+- [ ] User profile: site limit, **Block new sites**, reset link, disable / enable
+- [ ] Admin accounts show no actions
+- [ ] `loadOwnSite` helper + the cross-account test framework (used from Step 11 on)
+
+**Done when:** an admin can invite, set limits, block, reset and disable users; a
+non-admin gets 404 on every `/admin` route (tested).
+
+### Step 7 — Settings & ports
+**Goal:** the port range exists and ports are handed out safely. (§4.4)
+
+- [ ] Settings page: port range with validation and used/free counts
+- [ ] Port assignment inside one transaction (lowest free, deny-list, `UNIQUE` guard)
+- [ ] Shrinking the range: list affected sites + reassign
+- [ ] Concurrency test: parallel site creations never get the same port
+
+**Done when:** port assignment tests pass, including the concurrency test.
+
+### Step 8 — Site storage
+**Goal:** safe access to the NAS folders and the persistent data folders. (§3, §3.1)
+
+- [ ] **Server setup (manual):** NFSv4 mount of the NAS share, UID/GID mapping,
+      `.autohoster-root` marker file, `RequiresMountsFor` in systemd
+- [ ] `sitefs`: folder name rules, path containment, marker-file mount check
+- [ ] `os.Root`-based file helpers (used by builds and the Files panel)
+- [ ] `sitedata`: create `/var/lib/autohoster/data/<siteId>/` (`0700`), measure size
+
+**Done when:** tests show paths can't escape `SITES_ROOT` (including `..` and symlinks)
+and jobs refuse to run when the NAS isn't mounted.
+
+### Step 9 — Executor & job queue
+**Goal:** the server queues work and the executor does it. (§2)
+
+- [ ] Job claiming with `FOR UPDATE SKIP LOCKED`, one running job per site, retries
+- [ ] Executor main loop, graceful shutdown, executor ID
+- [ ] Docker client through **docker-socket-proxy** (only allowed API calls)
+- [ ] Job types wired up (`deploy`, `rebuild`, `check`, `start`, `stop`, `restart`) with stubs
+
+**Done when:** a job queued by the server is picked up, run and marked done by the
+executor; two executors never run the same job (tested).
+
+### Step 10 — Site types & builds
+**Goal:** every Phase 1 site type builds and runs securely. (§5, §6.1, §9.5, §9.6)
+
+- [ ] `gitops`: hardened `git clone` / `fetch` / `reset --hard` (no shell, safe
+      protocols, timeouts)
+- [ ] Dockerfile templates: Static, Python — Gunicorn, Python — Uvicorn, Node.js;
+      plus Custom Dockerfile
+- [ ] Type settings validation (app entry regex, safe command characters, exec form)
+- [ ] Build context streamed as tar with `.autohoster.Dockerfile` injected; image tag
+      `site-{id}:{sha}` / `site-{id}:local-<time>`
+- [ ] Container run options: non-root, `cap-drop=ALL`, `no-new-privileges`,
+      CPU/memory/PID limits, own network, port published, `/data` mounted, read-only root
+      where possible
+- [ ] Health check after start; deployment record + build log lines
+
+**Done when:** an integration test deploys a sample app of each type from a test repo
+and from a plain folder, and each answers on its port.
+
+### Step 11 — Sites UI
+**Goal:** users can host and run sites from the dashboard. (§4.1–§4.3, ROUTES §2–§3)
+
+- [ ] Site list + 5 s row refresh, summary bar, sort/filter
+- [ ] Host a new site: form, site type dropdown + type fields, live checks, full check
+      with `confirmToken`, create transaction (limit, block, port), first deploy
+- [ ] Site page: info block, status polling, Check for update / Rebuild / Start / Stop /
+      Restart, View Dockerfile, activity
+- [ ] Deployments table + build log (stored and SSE live)
+- [ ] Live container log (SSE)
+- [ ] Edit site (port change → restart, type change → rebuild)
+- [ ] Delete site (behaviour per the decision above)
+- [ ] Cross-account tests: every `/sites/{siteId}…` route returns 404 for another
+      account (user **and** admin)
+
+**Done when:** a user can create a Git site and a no-repo site, update, start, stop,
+restart and delete them; all cross-account tests pass.
+
+### Step 12 — Files panel
+**Goal:** upload sites without Git. (§4.2.1, §9.9)
+
+- [ ] File map table (names + last uploaded, folders first, pagination)
+- [ ] Upload folder / files: streamed multipart, Merge and Replace all (staging folder),
+      strip top folder, Rebuild after upload, progress
+- [ ] Delete file / folder with confirmation
+- [ ] Limits (per file, per upload, file count, free space)
+- [ ] "Files changed since last build" banner
+- [ ] Tests: traversal attempts, symlinks, oversized uploads, XSS file names,
+      failed Replace all leaves old files intact
+
+**Done when:** all upload/delete tests pass and a no-repo site can be fully managed
+through the browser.
+
+### Step 13 — Monitoring & admin usage
+**Goal:** status and usage numbers for owners and admins. (§4.5)
+
+- [ ] Status monitor: container state + HTTP health check → `sites.status`
+- [ ] Metrics sampler every 15 s: CPU, memory, network (Gbps), data size, restarts;
+      retention cleanup (7 days)
+- [ ] Usage tiles on the site page
+- [ ] Admin profile: usage table (names, ports, status, numbers only) with ⚠ markers
+- [ ] Admin Start / Stop / Restart of other users' sites, `stopped_by_admin`, owner
+      sees it in activity
+
+**Done when:** usage updates live; admin routes return only the allowed fields (tested).
+
+### Step 14 — Account deletion & archive
+**Goal:** deleting an account never deletes files. (§4.5)
+
+- [ ] Delete account: stop sites, archive them (`owner_id = NULL`, port released,
+      folder name reserved), remove the user
+- [ ] Archived sites page
+- [ ] Transfer an archived site to another account (limit check, new port, starts stopped)
+
+**Done when:** deleting a user keeps every site folder and data folder untouched
+(tested) and an archived site can be transferred and started by its new owner.
+
+### Step 15 — Server hardening & backups
+**Goal:** the real server is locked down and backed up. (§9.1, §9.10, §3.2)
+
+- [ ] Docker `userns-remap`
+- [ ] Egress firewall in `DOCKER-USER`: site containers can't reach the dashboard,
+      MySQL, the socket proxy or the NAS
+- [ ] Host firewall: site ports only from your reverse proxy, dashboard only from LAN/VPN
+- [ ] Dashboard TLS (own certificate or behind your proxy with trusted proxies set)
+- [ ] systemd units in `deploy/systemd/` (serve, executor, backup timer)
+- [ ] `autohoster backup`: `age`-encrypted MySQL dump + persistent data copy to a NAS share
+- [ ] Written restore procedure, tested once on a spare machine/VM
+
+**Done when:** a restore from backup brings back accounts, sites and data; firewall
+rules are verified from inside a test container.
+
+### Step 16 — Security review & first release
+**Goal:** v0.1.0 that you can trust.
+
+- [ ] Every route in `ROUTES.md` has a test for access level and cross-account 404
+- [ ] `govulncheck` and `gosec` clean; dependencies reviewed
+- [ ] Short threat model (outsider, malicious invited user, stolen admin login)
+- [ ] Manual checks: CSRF, XSS (file and site names), path traversal, upload limits,
+      rate limits, session handling, CSP violations in the browser console
+- [ ] Installation guide in `README.md`, license chosen
+- [ ] Tag `v0.1.0`
+
+**Done when:** all checks pass and AutoHoster runs your first real sites.
+
+---
+
+## Phase 2 — Automatic deploys & more
+
+- [ ] Webhook listener `POST /hooks/{siteId}` with HMAC verification (GitHub first)
+- [ ] Poller fallback (`git ls-remote` per site interval)
+- [ ] Private repos: per-site deploy keys (generate, rotate)
+- [ ] Encrypted env vars per site (names only in UI)
+- [ ] Sparkline graphs (1 h / 24 h / 7 d)
+- [ ] PHP site type
+- [ ] Suggest a site type from the repo contents
+- [ ] Admin default resource limits (CPU, memory, PIDs, data size warning)
+
+## Phase 3 — Zero downtime
+
+- [ ] Built-in port proxy per site (stable public port, container on an internal port)
+- [ ] Blue-green deploy: start new, health check, switch, stop old
+- [ ] One-click rollback to a kept image
+
+## Phase 4 — More runtimes
+
+- [ ] Docker Compose site type (admins only, compose file validation)
+- [ ] Optional "run on host" (systemd / PM2) for Python and Node.js
+- [ ] More site types as templates (Go, Ruby, Java, .NET)
+
+## Phase 5 — Notifications
+
+- [ ] Per-user settings: e-mail and/or Discord, chosen events
+- [ ] SMTP settings for admins, Discord webhook per user (encrypted)
+- [ ] Notification queue with rate limiting
+
+## Phase 6 — Multi-host
+
+- [ ] Executor as a remote agent (outbound connection, mutual TLS)
+- [ ] Assign sites to hosts
+- [ ] Optional gVisor runtime for user sites
+
+## Later / to discuss
+
+- Databases for hosted sites (MySQL / Postgres / Redis per site?)
+- API tokens for deploying from CI
+- Per-user disk quotas
+- Users deleting their own account / exporting their data

@@ -5,8 +5,9 @@ invite. Give it a Git repository (or upload a folder), pick what kind of site it
 AutoHoster builds it, runs it in its own Docker container on its own port, and keeps it
 up to date when the repository changes.
 
-> **Status: planning.** The design is in [`PLANNING.md`](PLANNING.md) and the HTTP API in
-> [`backend/ROUTES.md`](backend/ROUTES.md). No code yet. The folder layout is in place.
+> **Status: planning.** The design is in [`PLANNING.md`](PLANNING.md), the HTTP API in
+> [`backend/ROUTES.md`](backend/ROUTES.md) and the build steps in
+> [`ROADMAP.md`](ROADMAP.md). No code yet. The folder layout is in place.
 
 ---
 
@@ -101,6 +102,7 @@ AutoHoster/
 │   └── ROUTES.md       # every HTTP route with inputs and responses
 ├── deploy/             # systemd units, MySQL grants, example config
 ├── PLANNING.md         # full design document
+├── ROADMAP.md          # step-by-step build order
 └── README.md
 ```
 
@@ -117,7 +119,8 @@ AutoHoster/
 | 5 — Notifications | E-mail or Discord, each user's choice |
 | 6 — Multi-host | Remote executor agents on more servers |
 
-Open questions (databases for hosted sites, and more) are listed in
+The step-by-step build order is in [`ROADMAP.md`](ROADMAP.md). Open questions
+(databases for hosted sites, and more) are listed in
 [`PLANNING.md` §11](PLANNING.md#11-open-questions).
 
 ---

@@ -1137,6 +1137,7 @@ AutoHoster/
 │   ├── mysql/                        # schema accounts + column grants (§7)
 │   └── config/                       # example config file
 ├── PLANNING.md
+├── ROADMAP.md
 └── README.md
 ```
 
@@ -1292,6 +1293,9 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
 ---
 
 ## 10. Phases / Milestones
+
+The detailed build order for these phases, with a "Done when" check per step, is in
+[`ROADMAP.md`](ROADMAP.md).
 
 ### Phase 1 — MVP
 - [ ] Go module, `cmd/autohoster` with `serve` / `executor` / `migrate` / `invite create`
