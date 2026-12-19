@@ -6,8 +6,9 @@ as a Docker container or as a process managed by systemd/PM2 — automatically w
 the repository changes.
 
 **Design goals:** a clean, data-dense dashboard (Portainer-style) and security as a
-first-class requirement, not an afterthought. Multiple accounts: an admin creates
-accounts, and each user sees and manages only their own sites.
+first-class requirement, not an afterthought. Multiple accounts: people register
+through an admin's invite link, start with a site limit of 0 until an admin raises it,
+and each account sees and manages only its own sites.
 
 ---
 
@@ -269,8 +270,8 @@ AutoHoster                       12 sites · 10 up · 1 down · 1 deploying    [
   network rx/tx (Gbps), uptime. Optional columns (toggle): site type, branch,
   restart count, health-check latency, folder.
 - Summary bar: total / up / down / deploying.
-- Users see **only their own sites**. Admins see all sites plus an **Owner** column and
-  an owner filter (§4.5).
+- Everyone, admins included, sees **only their own sites** here. Admins see other
+  users' site names and ports only on that user's profile (§4.5).
 - Sort by any column; filter box (by name / status).
 - Clicking a row opens the detail page.
 - Table body refreshes every 5 s: `hx-get="/sites/rows" hx-trigger="every 5s"`.
@@ -476,11 +477,12 @@ Notes
 ### 4.3.1 Other pages
 - **Edit site:** same form and checks as above (folder name read-only).
 - **Settings** *(admins only)*: port range (start / end), shows how many ports are used / free.
-- **Accounts** *(admins only)*: see §4.5.
+- **Accounts** *(admins only)*: invite links, account list, user profiles (§4.5).
+- **Register** (via invite link only): §4.5.
 - **Login** (password + TOTP), **My account** for everyone (change password, reset own
   2FA, active sessions, "log out everywhere").
-- **Audit log:** filterable. Admins see everything; users see only their own logins and
-  actions on their own sites.
+- **Audit log:** filterable. Users see only their own logins and actions on their own
+  sites. Admins additionally see account-level events (§4.5).
 - The top bar shows **Accounts** and **Settings** only to admins.
 
 ### 4.4 Port range & automatic assignment
@@ -525,73 +527,149 @@ AutoHoster has **multiple accounts**. Every site belongs to exactly one account.
 
 | Role | Can do |
 |---|---|
-| `user` | Create, manage and delete **only their own** sites. Never sees, lists or affects anyone else's sites, files, logs, metrics or activity. |
-| `admin` | Everything a user can, plus: the **Accounts** page, the **Settings** page (port range), **all** sites (with an Owner column), the full audit log. |
+| `user` | Create, manage and delete **only their own** sites, up to their **site limit**. Never sees, lists or affects anyone else's sites, files, logs, metrics or activity. |
+| `admin` | Manage their **own** sites like any user, plus: the **Accounts** page (create **invite links**, set each user's site limit, reset, disable, delete), the **Settings** page (port range) and the account-level audit log. |
 
-- **The admin role can only be set manually in MySQL.** There is no page, form, API
-  endpoint or CLI flag that grants or removes it:
-  ```sql
-  -- run by a MySQL administrator, not by AutoHoster
-  UPDATE autohoster.users SET role = 'admin' WHERE username = 'alice';
-  ```
-- This is enforced in MySQL itself, not only in the code: AutoHoster's runtime MySQL
-  account has **no `INSERT` or `UPDATE` privilege on the `role` column** (column-level
-  grants, §7). Even a bug or SQL injection in AutoHoster can't make anyone admin.
+**Admins don't see other users' sites in their site list.** The Sites page shows only
+the admin's own sites, exactly like for a user. The only place an admin sees anything
+about another user's sites is that user's **profile** (below), and there only the
+**number of sites, their names and their ports**. Never files, logs, metrics,
+deployments, settings or env vars, and no buttons to open or control them.
+
+**The admin role can only be set manually in MySQL.** There is no page, form, API
+endpoint or CLI flag that grants or removes it:
+```sql
+-- run by a MySQL administrator, not by AutoHoster
+UPDATE autohoster.users SET role = 'admin' WHERE username = 'alice';
+```
+- Enforced in MySQL itself, not only in the code: AutoHoster's runtime MySQL account has
+  **no `INSERT` or `UPDATE` privilege on the `role` column** (column-level grants, §7).
+  Even a bug or SQL injection in AutoHoster can't make anyone admin.
 - The role is read from the database on **every request**, never cached in the session,
   so a change made in MySQL takes effect immediately.
-- **First admin (bootstrap):** create an account on the server with
-  `autohoster user add <username>` (creates a normal user and prints a one-time setup
-  link), then promote it with the SQL above.
+- **First admin (bootstrap):** on the server run `autohoster invite create`, which prints
+  one invite link. Register with it, then promote that account with the SQL above. The
+  CLI can only make invite links, never admins.
 
-**Accounts page — `GET /admin/accounts` (admins only)**
+#### Invite links & sign-up — `GET /register?invite=<token>`
+
+Registration is **invite-only**. Without a valid invite link, `/register` only says
+"AutoHoster is invite-only. Ask an admin for an invite link."
+
+1. An admin clicks **New invite link** on the Accounts page, optionally adds a label
+   (e.g. "for Sam") and gets a link like `https://<dashboard>/register?invite=…`. It is
+   shown **once**; the admin passes it on to the person directly.
+2. The person opens the link and registers **themselves**: username and password.
+3. **Set up 2FA (mandatory).** The account becomes `active` only after a correct TOTP
+   code. The invite is used up at that moment. Unfinished sign-ups are deleted after
+   1 hour and the invite can be used again until it expires.
+4. The new account starts with a **site limit of 0**: the user can log in, but
+   **Host a new site** is disabled with the note *"Your site limit is 0. An admin has to
+   raise it before you can host sites."*
+5. An admin raises the limit to a chosen number on the user's profile. From then on the
+   user can host up to that many sites.
 
 ```
-Accounts                                                            [ + New account ]
-┌──────────┬───────┬────────┬───────┬──────────┬─────────────┬────────────┬─────────────────────────────────────────┐
-│ Username │ Role  │ Status │ Sites │ 2FA      │ Last login  │ Created    │                                         │
-├──────────┼───────┼────────┼───────┼──────────┼─────────────┼────────────┼─────────────────────────────────────────┤
-│ admin    │ admin │ Active │ 3 / — │ ✔ On     │ just now    │ 2026-12-01 │ (admin accounts are managed in MySQL)   │
-│ sam      │ user  │ Active │ 2 / 5 │ ✔ On     │ 2 h ago     │ 2026-12-10 │ [Max sites] [Reset password] [Reset 2FA] [Disable] [Delete] │
-│ jo       │ user  │ Setup  │ 0 / 5 │ — Not set│ never       │ 2026-12-19 │ [New setup link] [Delete]               │
-└──────────┴───────┴────────┴───────┴──────────┴─────────────┴────────────┴─────────────────────────────────────────┘
+Create your AutoHoster account          (invite: "for Sam", valid until 2026-12-26)
+  Username   [ sam            ]  ✔ available
+  Password   [ ••••••••••••   ]  ✔ 14 characters
+  Repeat     [ ••••••••••••   ]
+                                   [ Continue ]
+→ Set up two-factor authentication (scan QR code, enter the 6-digit code) → done
 ```
 
-- **New account:** the admin enters a username and the max number of sites (default 5).
-  AutoHoster creates the account **without a password** and shows a **one-time setup
-  link** (valid 24 h, shown once, only its SHA-256 is stored). The new user opens it,
-  sets their own password and sets up 2FA. The admin never knows the user's password.
-- **Reset password / Reset 2FA:** clears it and issues a new one-time setup link; all of
-  that user's sessions are logged out.
+**Invite rules**
+- Each invite works for **one** account, expires after 7 days (configurable when
+  creating it) and can be **revoked** before it's used.
+- The token is 256 bits of randomness; only its SHA-256 is stored, so a database leak
+  doesn't reveal usable invite links.
+- Invalid, used, expired and revoked invites all show the same "invite not valid"
+  message. Attempts are rate-limited per IP.
+- No e-mail address is asked for or stored (privacy). Forgotten password or lost 2FA
+  device → an admin issues a **one-time reset link** (valid 24 h, shown once, only its
+  SHA-256 stored), passed on the same way.
+- Username and password rules: §9.2.
+
+#### Accounts page — `GET /admin/accounts` (admins only)
+
+```
+Invite links                                                        [ + New invite link ]
+┌─────────────┬────────────┬────────────┬─────────────────────┬──────────┐
+│ Label       │ Created    │ Expires    │ Status              │          │
+├─────────────┼────────────┼────────────┼─────────────────────┼──────────┤
+│ for Sam     │ 2026-12-10 │ —          │ Used by sam         │          │
+│ for Jo      │ 2026-12-19 │ 2026-12-26 │ Open                │ [Revoke] │
+└─────────────┴────────────┴────────────┴─────────────────────┴──────────┘
+
+Accounts                         Filter: (•) All  ( ) Limit 0 — waiting  ( ) Disabled
+┌──────────┬───────┬──────────┬──────────────┬───────────┬────────────┐
+│ Username │ Role  │ Status   │ Sites / limit│ Last login│ Registered │
+├──────────┼───────┼──────────┼──────────────┼───────────┼────────────┤
+│ admin    │ admin │ Active   │ 3 / —        │ just now  │ 2026-12-01 │
+│ sam      │ user  │ Active   │ 2 / 5        │ 2 h ago   │ 2026-12-10 │
+│ jo       │ user  │ Active   │ 0 / 0  ⚑     │ 1 h ago   │ 2026-12-19 │
+└──────────┴───────┴──────────┴──────────────┴───────────┴────────────┘
+⚑ = registered, waiting for a site limit          click a username to open the profile
+```
+
+#### User profile — `GET /admin/accounts/{id}` (admins only)
+
+```
+← Accounts                                              sam · user · Active
+Registered 2026-12-10 · last login 2 h ago · 2FA on
+
+Site limit  [ 5 ] [ Save ]          [ Reset password / 2FA ]  [ Disable ]  [ Delete ]
+
+Sites (2 of 5)
+┌──────────────┬──────┐
+│ Name         │ Port │
+├──────────────┼──────┤
+│ portfolio    │ 8107 │
+│ recipes      │ 8106 │
+└──────────────┴──────┘
+Only names and ports are shown. Files, logs and settings of a user's sites are private.
+```
+
+- **Site limit:** any number ≥ 0. Lowering it below the user's current number of sites
+  doesn't remove sites; the user just can't create more until they are under the limit.
+- **Reset password / 2FA:** clears it, logs the user out everywhere and shows a one-time
+  reset link.
 - **Disable:** the user can't log in and all their sessions end at once. Their sites keep
   running. **Enable** reverses it.
 - **Delete:** the admin must choose: **delete the user's sites too** (containers stopped,
   folders removed from the NAS after a typed confirmation) or **transfer them** to another
-  account. A user with sites can't be deleted without that choice.
-- **Max sites:** limit per user, so one user can't use up the shared port range.
-- Admin accounts show no action buttons: they can't be disabled, deleted or reset from
-  the site (that also happens in MySQL), so one compromised admin login can't lock out
-  the others.
+  account (the admin sees only names and ports in this dialog too).
+- **Admin profiles have no action buttons:** admin accounts can't be disabled, deleted
+  or reset from the site (that also happens in MySQL), so one compromised admin login
+  can't lock out the others.
 - Sensitive account actions require re-entering the admin's password or TOTP (§9.2).
 - Every account action goes to the audit log.
 
-**How "can't see other people's sites" is enforced**
+#### How site privacy is enforced
+
 - `sites.owner_id` links each site to its owner.
-- Every handler loads a site through one helper,
-  `loadSiteForUser(ctx, siteId)`, which runs `WHERE id = ? AND owner_id = ?` for
-  users (admins: `WHERE id = ?`). There is no other way to load a site in handlers.
-- Someone else's site answers **404 Not Found**, not 403, so users can't even tell it
-  exists.
+- Every site route loads the site through one helper, `loadOwnSite(ctx, siteId)`, which
+  runs `WHERE id = ? AND owner_id = ?` with the **logged-in account's id, for admins
+  too**. There is no "admin can load any site" path.
+- Someone else's site answers **404 Not Found**, not 403, so nobody can tell it exists.
 - This covers every route: site pages, all buttons, files (list/upload/delete), log
   streams (SSE), metrics, deployments, rollbacks and the "Check" endpoints of the form.
-- The site list, its summary counts and the activity feed only include the user's own
-  sites. The port-range usage line is shown to admins only.
+- The admin profile page uses a separate query that returns **only** `name` and
+  `host_port` (`ListSiteNamesAndPortsForOwner`). Its result type has no other fields, so
+  a template can't accidentally show more.
 - Name checks don't leak other users' sites: project names are unique **per user**.
   Folder names must be unique on the NAS, but a taken folder name only says
   "Folder name not available", without saying whose it is.
-- Jobs are created only through `loadSiteForUser`, so a user can never queue a job for a
-  site that isn't theirs.
-- Automated tests: for every route, user B requesting user A's site must get 404 and
-  change nothing.
+- Jobs are created only after `loadOwnSite`, so nobody can queue a job for a site that
+  isn't theirs.
+- The **site limit** is checked inside the create transaction (`SELECT max_sites FROM
+  users WHERE id = ? FOR UPDATE` + count of own sites), so parallel requests can't
+  exceed it.
+- Audit log: users see their own entries. Admins see account-level events (invites,
+  sign-ups, logins, limit changes, disables, deletes) and site create/delete events with name and
+  port only. Never file paths or other details of other users' sites.
+- Automated tests: for every site route, account B (user **or admin**) requesting
+  account A's site gets 404 and changes nothing.
 
 ---
 
@@ -716,17 +794,30 @@ CREATE TABLE users (
     id                  BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     username            VARCHAR(64)    NOT NULL UNIQUE,
     role                ENUM('user','admin') NOT NULL DEFAULT 'user', -- changed ONLY manually in MySQL
-    status              ENUM('setup','active','disabled') NOT NULL DEFAULT 'setup',
-    password_hash       VARCHAR(255)   NULL,          -- argon2id; NULL until setup is done
-    totp_secret         VARBINARY(255) NULL,          -- encrypted; NULL until setup is done
-    setup_token_hash    BINARY(32)     NULL,          -- SHA-256 of one-time setup link token
-    setup_token_expires DATETIME(6)    NULL,
-    max_sites           INT UNSIGNED   NOT NULL DEFAULT 5,
+    status              ENUM('setup','active','disabled') NOT NULL DEFAULT 'setup', -- 'setup' until 2FA is confirmed
+    password_hash       VARCHAR(255)   NULL,          -- argon2id; NULL only while a reset is pending
+    totp_secret         VARBINARY(255) NULL,          -- encrypted; NULL until 2FA is set up
+    reset_token_hash    BINARY(32)     NULL,          -- SHA-256 of one-time reset link token
+    reset_token_expires DATETIME(6)    NULL,
+    invite_id           BIGINT UNSIGNED NULL,         -- invite used to register
+    max_sites           INT UNSIGNED   NOT NULL DEFAULT 0, -- 0 until an admin raises it
     failed_logins       INT UNSIGNED   NOT NULL DEFAULT 0,
     locked_until        DATETIME(6)    NULL,
     last_login_at       DATETIME(6)    NULL,
-    created_by          BIGINT UNSIGNED NULL,
     created_at          DATETIME(6)    NOT NULL
+);
+
+CREATE TABLE invites (
+    id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    token_hash        BINARY(32)     NOT NULL UNIQUE, -- SHA-256; the raw token is only in the link
+    label             VARCHAR(64)    NULL,            -- e.g. "for Sam"
+    created_by        BIGINT UNSIGNED NOT NULL,       -- admin
+    created_at        DATETIME(6)    NOT NULL,
+    expires_at        DATETIME(6)    NOT NULL,
+    used_by           BIGINT UNSIGNED NULL,           -- account that registered with it
+    used_at           DATETIME(6)    NULL,
+    revoked_at        DATETIME(6)    NULL,
+    FOREIGN KEY (created_by) REFERENCES users(id)
 );
 
 -- Admin accounts can't be deleted by AutoHoster (only by a MySQL administrator,
@@ -888,15 +979,16 @@ GRANT SELECT, INSERT ON autohoster.audit_log TO 'autohoster'@'localhost';   -- a
 
 -- users table: column-level grants that leave out `role`
 GRANT SELECT, DELETE ON autohoster.users TO 'autohoster'@'localhost';
-GRANT INSERT (username, status, setup_token_hash, setup_token_expires, max_sites, created_by, created_at)
-      ON autohoster.users TO 'autohoster'@'localhost';
-GRANT UPDATE (status, password_hash, totp_secret, setup_token_hash, setup_token_expires,
+GRANT INSERT (username, status, password_hash, totp_secret, invite_id, created_at)
+      ON autohoster.users TO 'autohoster'@'localhost';           -- no role, no max_sites: defaults apply
+GRANT UPDATE (status, password_hash, totp_secret, reset_token_hash, reset_token_expires,
               max_sites, failed_logins, locked_until, last_login_at)
       ON autohoster.users TO 'autohoster'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON autohoster.invites TO 'autohoster'@'localhost';
 ```
 
-New rows always get `role = 'user'` from the column default; the runtime account can't
-set or change it.
+New rows always get `role = 'user'` and `max_sites = 0` from the column defaults; the
+runtime account can't set or change `role` at all.
 
 ---
 
@@ -904,16 +996,16 @@ set or change it.
 
 ```
 AutoHoster/
-├── cmd/autohoster/main.go        # subcommands: serve, executor, migrate, user add
+├── cmd/autohoster/main.go        # subcommands: serve, executor, migrate, invite create
 ├── internal/
 │   ├── config/                   # env / TOML config loading + validation
 │   ├── db/                       # sqlc output, connection setup
 │   │   ├── migrations/           # goose SQL migrations
 │   │   └── queries/              # .sql files for sqlc
 │   ├── server/                   # chi router, handlers, middleware
-│   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting, setup links
-│   ├── authz/                    # roles, loadSiteForUser, admin-only middleware
-│   ├── accounts/                 # accounts page logic (create, disable, delete/transfer)
+│   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting, reset links
+│   ├── authz/                    # roles, loadOwnSite, admin-only middleware
+│   ├── accounts/                 # invites, sign-up, accounts page, profiles (limit, disable, delete/transfer)
 │   ├── audit/                    # audit log writer
 │   ├── web/                      # templ components (.templ), SVG sparklines
 │   │   └── static/               # htmx.min.js, htmx-sse.js, tokens.css (variables), app.css (rules)
@@ -967,7 +1059,16 @@ equivalent to root on the host, so it is treated as a high-value target.
 - Session ID rotated on login; idle timeout 30 min, absolute timeout 12 h; "log out
   all sessions" button.
 - Re-authentication (password or TOTP) required for sensitive actions: delete site,
-  change deploy key, change env vars, manage users.
+  change deploy key, change env vars, create invites, change a site limit, disable /
+  delete / reset an account.
+- **Passwords are never visible to anyone**, admins included: only the argon2id hash is
+  stored, and neither the hash nor the TOTP secret is ever shown in the UI.
+- **Sign-up rules** (invite link required, §4.5):
+  - username `^[a-z0-9][a-z0-9_-]{2,31}$`, reserved names refused (`admin`, `root`,
+    `autohoster`, `system`, …);
+  - password 12–128 characters, no forced character classes (NIST SP 800-63B), checked
+    against a bundled list of common/breached passwords **offline** (no external calls);
+  - rate limits per IP on `/register` and invite checks.
 
 ### 9.3 Web hardening
 - CSRF: per-session token sent by HTMX via `hx-headers`, checked on every non-GET,
@@ -1080,16 +1181,18 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
 ## 10. Phases / Milestones
 
 ### Phase 1 — MVP
-- [ ] Go module, `cmd/autohoster` with `serve` / `executor` / `migrate` / `user add`
+- [ ] Go module, `cmd/autohoster` with `serve` / `executor` / `migrate` / `invite create`
 - [ ] MySQL connection (TLS), goose migrations, sqlc setup
 - [ ] Security baseline: login with argon2id + mandatory TOTP, sessions, CSRF, CSP,
       security headers, rate limiting, audit log
 - [ ] `tokens.css` + `app.css` with all values as CSS variables, plus the CSS lint test (§4.0)
 - [ ] `SITES_ROOT` config + safe folder handling + NAS mount check (marker file)
 - [ ] Accounts & roles (§4.5): `users.role` (MySQL-only), site ownership,
-      `loadSiteForUser` scoping on every route, cross-user 404 tests
-- [ ] Accounts page (admins): new account with one-time setup link, max sites,
-      reset password / 2FA, disable / enable, delete with delete-or-transfer of sites
+      `loadOwnSite` scoping on every route (admins too), cross-account 404 tests
+- [ ] Invite links (admins create / revoke) + invite-only sign-up with mandatory 2FA;
+      new accounts start with site limit 0
+- [ ] Accounts page + user profile (admins): site limit, names and ports of the user's
+      sites only, reset link, disable / enable, delete with delete-or-transfer
 - [ ] MySQL accounts: separate migrate and runtime accounts, column grants without
       `role`, admin-delete trigger
 - [ ] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
