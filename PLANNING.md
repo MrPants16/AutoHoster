@@ -1315,7 +1315,8 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
 - [ ] Site list page (status, port, last update, commit) with 5 s refresh
 - [ ] Site detail page with Check for update / Start / Stop / Restart
 - [ ] Manual deploy: fetch → `docker build` → stop old / start new
-- [ ] Status monitor (container state + HTTP health check)
+- [ ] Status monitor (container state + HTTP health check) and metrics sampling
+      (CPU, memory, network in Gbps, data size), needed for the admin usage view
 - [ ] Deployment history + live log view (SSE)
 
 ### Phase 2 — Automatic Deploys & Metrics
@@ -1323,7 +1324,7 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
 - [ ] Poller fallback
 - [ ] Private repos via per-site deploy keys
 - [ ] Encrypted env vars per site
-- [ ] Metrics sampling (CPU, memory, network in Gbps, health latency) + sparklines
+- [ ] Sparkline graphs on the site page (last hour)
 - [ ] PHP site type; automatic site type suggestion from repo contents
 
 ### Phase 3 — Zero Downtime
