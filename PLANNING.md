@@ -5,6 +5,9 @@ You give it a Git repository; it pulls the code, builds it, and (re)starts the s
 as a Docker container or as a process managed by systemd/PM2 — automatically whenever
 the repository changes.
 
+**Design goals:** a clean, data-dense dashboard (Portainer-style) and security as a
+first-class requirement, not an afterthought.
+
 ---
 
 ## 1. Tech Stack (decided)
@@ -13,27 +16,29 @@ the repository changes.
 |---|---|---|
 | Backend | **Go** | Control plane (HTTP server) + executor (deploy worker) |
 | Database | **MySQL 8.0+** | 8.0+ needed for `SELECT … FOR UPDATE SKIP LOCKED` (job queue) |
-| Frontend | **HTMX** | Server-rendered HTML from Go; functional, not pretty |
+| Frontend | **HTMX** | Server-rendered HTML from Go, no SPA |
 | Templates | `templ` (typed Go templates) | Fallback: standard `html/template` |
-| Styling | Minimal / classless CSS (e.g. vendored Pico.css) | No build step |
+| Styling | Own small CSS file (~300 lines), no framework | Clean, compact, data-dense tables; light/dark via `prefers-color-scheme` |
+| Charts | Server-rendered inline SVG sparklines (Go) | No JS chart library |
 | Docker control | Official Go SDK `github.com/docker/docker/client` | Talks to `/var/run/docker.sock` |
 | Compose | `docker compose` CLI via `os/exec` | Compose v2 Go library possible later; its API is not stable |
-| Reverse proxy | Caddy (admin API) | Automatic HTTPS, zero-downtime route switching |
+| Reverse proxy | Caddy (admin API) | Automatic HTTPS, zero-downtime route switching (Phase 3) |
 
-**No Node / npm toolchain.** HTMX (and any extra JS such as Alpine.js or xterm.js) is
-vendored as static files and embedded into the Go binary with `go:embed`.
+**No Node / npm toolchain.** HTMX (and any extra JS such as xterm.js) is vendored as
+static files and embedded into the Go binary with `go:embed`.
 
 ### Go libraries (proposed)
 
 | Purpose | Library |
 |---|---|
 | HTTP router | `github.com/go-chi/chi/v5` |
-| MySQL driver | `github.com/go-sql-driver/mysql` (DSN with `parseTime=true`) |
-| Queries | `sqlc` (generates typed Go from SQL) |
+| MySQL driver | `github.com/go-sql-driver/mysql` (DSN with `parseTime=true`, TLS) |
+| Queries | `sqlc` (generates typed Go from SQL; prepared statements only) |
 | Migrations | `github.com/pressly/goose/v3` |
-| Templates | `github.com/a-h/templ` |
-| Password hashing | `golang.org/x/crypto/argon2` |
+| Templates | `github.com/a-h/templ` (auto-escaping) |
+| Password hashing | `golang.org/x/crypto/argon2` (argon2id) |
 | TOTP 2FA | `github.com/pquerna/otp` |
+| Rate limiting | `golang.org/x/time/rate` |
 | Config | Environment variables + optional TOML file |
 | Logging | `log/slog` (standard library) |
 
@@ -45,18 +50,19 @@ vendored as static files and embedded into the Go binary with `go:embed`.
  ┌──────────────┐   webhook / poll   ┌──────────────────────────────┐
  │ Git host     │ ─────────────────▶ │  autohoster server (Go)      │
  │ (GitHub etc.)│                    │  - HTMX dashboard            │
- └──────────────┘                    │  - REST/HTML endpoints       │
-                                     │  - webhook receiver          │
+ └──────────────┘                    │  - webhook receiver          │
                                      │  - poller                    │
                                      └──────────────┬───────────────┘
-                                                    │ enqueue job
+                                                    │ enqueue job / read status
                                              ┌──────▼──────┐
-                                             │   MySQL     │  sites, deployments, jobs, logs
-                                             └──────┬──────┘
-                                                    │ claim job (SKIP LOCKED)
+                                             │   MySQL     │  sites, deployments, jobs,
+                                             └──────┬──────┘  logs, metrics, audit log
+                                                    │ claim job (SKIP LOCKED) / write status
                                      ┌──────────────▼───────────────┐
                                      │  autohoster executor (Go)    │  only process with docker.sock
-                                     │  git fetch → build → restart │
+                                     │  - git fetch → build → run   │
+                                     │  - start / stop / restart    │
+                                     │  - status + metrics sampler  │
                                      └──────────────┬───────────────┘
                      ┌──────────────────────────────┼─────────────────────────┐
                Docker containers              systemd / PM2              Caddy (routing + TLS)
@@ -64,35 +70,201 @@ vendored as static files and embedded into the Go binary with `go:embed`.
 
 - **Server** and **executor** are two processes (same binary, two subcommands:
   `autohoster serve`, `autohoster executor`).
-- The web-facing server **never** touches the Docker socket. Only the executor does.
-- They communicate only through MySQL (job table). Later the executor becomes a
-  remote **agent** for multi-host support by swapping the transport.
+- The web-facing server **never** touches the Docker socket. Every button in the UI
+  only inserts a job; the executor performs it.
+- The executor also samples status and resource metrics and writes them to MySQL; the
+  server only reads them.
+- Later the executor becomes a remote **agent** for multi-host support by swapping the
+  transport.
 
 ---
 
-## 3. Deploy Pipeline
+## 3. Site Storage Layout (NAS)
+
+All sites live side by side in one root folder on the NAS:
+
+```
+<SITES_ROOT>/                 e.g. /mnt/nas/hosted
+├── this/                     ← git working copy of site "this"
+├── that/                     ← git working copy of site "that"
+└── blog/
+```
+
+- `SITES_ROOT` is set in config (`AUTOHOSTER_SITES_ROOT`).
+- A site's folder is `SITES_ROOT/<folder_name>`. `folder_name` defaults to a slug of
+  the site name and must match `^[a-z0-9][a-z0-9-]{0,62}$` (no `/`, no `..`), so it can
+  never escape `SITES_ROOT`. The resolved path is additionally checked with
+  `filepath.Rel` before use.
+- The folder **is** the git checkout. Docker builds from it; compose/systemd/PM2 run
+  from it.
+- Updates use `git fetch` + `git reset --hard origin/<branch>`. `git clean` is **not**
+  run, so untracked local files (e.g. `.env`, `data/`) survive updates. Persistent site
+  data should live in Docker volumes or a git-ignored subfolder.
+- AutoHoster's own data (deploy keys, logs, metrics) is never written into site folders.
+
+**NAS notes**
+- If AutoHoster runs on a separate machine with the NAS mounted: prefer **NFS** over SMB
+  (SMB mangles file modes and symlinks that git and builds rely on), map UID/GID so the
+  executor user can write, and expect slower Docker builds since the build context is
+  read over the network.
+- If AutoHoster runs directly on the NAS (Docker on the NAS), paths are local and none
+  of this applies.
+- MySQL's data directory should be on local disk, not on an SMB/NFS share.
+
+---
+
+## 4. Dashboard UI
+
+Portainer-style: clean, compact, lots of information at a glance. Server-rendered,
+works without JavaScript for reading; HTMX adds live refresh and buttons.
+
+**Visual rules**
+- Dense tables, small consistent font, monospace for SHAs, ports, paths, IDs.
+- Status shown as coloured pill **plus text** (not colour alone).
+- Times shown relative ("3 min ago") with the absolute UTC time in a `title` tooltip.
+- Light and dark theme follow the OS setting.
+- Network throughput displayed in **Gbps**.
+
+### 4.1 Site list — `GET /`
+
+```
+AutoHoster                       12 sites · 10 up · 1 down · 1 deploying    [+ Add site]
+┌────────┬─────────────┬──────┬──────────────────────┬────────┬───────┬────────┬──────────────┬──────────┐
+│ Name   │ Status      │ Port │ Last update          │ Commit │ CPU   │ Memory │ Net rx/tx    │ Uptime   │
+├────────┼─────────────┼──────┼──────────────────────┼────────┼───────┼────────┼──────────────┼──────────┤
+│ this   │ ● Up        │ 8100 │ 2 h ago              │ a1b2c3d│ 1.2 % │ 84 MiB │ 0.002/0.001  │ 2 d 4 h  │
+│ that   │ ● Down      │ 8101 │ 9 d ago              │ 9f8e7d6│ —     │ —      │ —            │ —        │
+│ blog   │ ◐ Deploying │ 8102 │ just now             │ 4c5d6e7│ 35 %  │ 210 MiB│ 0.010/0.000  │ —        │
+└────────┴─────────────┴──────┴──────────────────────┴────────┴───────┴────────┴──────────────┴──────────┘
+```
+
+- Columns: name, status, port, last update, commit (short SHA), CPU %, memory,
+  network rx/tx (Gbps), uptime. Optional columns (toggle): runtime type, branch,
+  restart count, health-check latency, folder.
+- Summary bar: total / up / down / deploying.
+- Sort by any column; filter box (by name / status).
+- Clicking a row opens the detail page.
+- Table body refreshes every 5 s: `hx-get="/sites/rows" hx-trigger="every 5s"`.
+
+**Status definition**
+
+| Status | Meaning |
+|---|---|
+| Up | Container/process running **and** HTTP health check on its port returns 2xx/3xx |
+| Down | Not running, or health check failing |
+| Deploying | A deploy job is in progress |
+| Stopped | Stopped on purpose by a user |
+| Unknown | Never deployed |
+
+### 4.2 Site detail — `GET /sites/{id}`
+
+```
+← Sites                                                         this    ● Up
+──────────────────────────────────────────────────────────────────────────────────────
+Repository   https://github.com/user/this          Branch    main
+Port         8100                                  Runtime   dockerfile
+Folder       /mnt/nas/hosted/this                  Container 3f9a2c1b7e04  (site-this)
+Last update  2026-12-18 14:02 UTC · a1b2c3d "Fix footer"
+Uptime       2 d 4 h · restarts 0                  Health    200 OK · 12 ms
+
+[Check for update]   [Start]   [Stop]   [Restart]
+
+CPU  ▁▂▂▃▂▁▁▂  1.2 %     Memory ▃▃▃▄▃▃▃▃  84 / 512 MiB     Net ▁▁▂▁▁▃▁▁  0.002 / 0.001 Gbps
+                                                                       (last 1 h, SVG)
+Deployments
+ #  Commit   Trigger   Status   Duration  When
+ 42 a1b2c3d  webhook   healthy  48 s      2 h ago     [Logs] [Roll back]
+ 41 77e1f0a  manual    failed   12 s      1 d ago     [Logs]
+
+Live log  (container stdout/stderr, SSE)
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 14:02:11 Server listening on :3000                                           │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+Activity: 2026-12-18 14:01 admin pressed "Check for update" from 192.168.1.20
+```
+
+**Buttons** (all HTMX `POST`s with CSRF token; each only enqueues a job)
+
+| Button | Endpoint | Action |
+|---|---|---|
+| Check for update | `POST /sites/{id}/check` | `git fetch`; if remote SHA ≠ deployed SHA → pull, rebuild, restart. Otherwise shows "Already up to date". |
+| Start | `POST /sites/{id}/start` | Start the container/process |
+| Stop | `POST /sites/{id}/stop` | Stop it (asks for confirmation, `hx-confirm`) |
+| Restart | `POST /sites/{id}/restart` | Restart without rebuilding |
+
+Environment variables are shown by **name only**; values are never sent to the browser
+after being saved (edit = overwrite).
+
+### 4.3 Other pages
+- **Add / edit site:** name, repo URL, branch, folder name (pre-filled from name),
+  runtime type, container port, health-check path, env vars, auto-deploy on/off.
+  The host port is **assigned automatically** from the port range (see §4.4) and shown
+  read-only; an admin may pick a different free port, but only one inside the range.
+- **Settings:** port range (start / end), shows how many ports are used / free.
+- **Login** (password + TOTP), **account** (change password, reset 2FA, active sessions).
+- **Audit log:** every login and action, filterable.
+
+### 4.4 Port range & automatic assignment
+
+The admin enters a port range in the Settings page (e.g. `8100`–`8199`). It is stored
+in MySQL (`settings` table) and every site gets one port from that range.
+
+**Assignment rules**
+1. On site creation the server picks the **lowest free port** in the range.
+2. "Free" means: not in `sites.host_port` **and** not in a small deny-list
+   (AutoHoster's own dashboard/webhook ports, MySQL `3306`, Caddy `80/443`, admin API `2019`).
+3. Done inside one transaction so two sites created at the same time can never get the
+   same port:
+   ```sql
+   START TRANSACTION;
+   SELECT port_range_start, port_range_end FROM settings WHERE id = 1 FOR UPDATE;  -- serialises assignment
+   SELECT host_port FROM sites WHERE host_port BETWEEN ? AND ? ORDER BY host_port;
+   -- Go: walk the range, take the first port not in the result or deny-list
+   INSERT INTO sites (..., host_port) VALUES (..., ?);
+   COMMIT;
+   ```
+   `sites.host_port` is also `UNIQUE` as a final guard.
+4. If the range is full, site creation fails with "No free ports in range 8100–8199".
+5. Before starting a site, the executor checks the port is not taken by some other
+   program on the host (`net.Listen` test). If it is, the deploy fails with a clear
+   error and the site is marked `down`; the admin can reassign it.
+6. When a site is deleted its port becomes free again.
+
+**Changing the range**
+- Validation: `1024 ≤ start ≤ end ≤ 65535`, and the range must not include deny-listed ports.
+- Shrinking the range is refused while sites use ports outside the new range; the UI lists
+  those sites and offers **"Reassign to new range"**, which gives each a new port and
+  queues a restart (container port mapping changes).
+- Every change is written to the audit log.
+
+---
+
+## 5. Deploy Pipeline
 
 1. **Trigger** — one of:
    - Webhook `POST /hooks/{siteId}` (verify HMAC `X-Hub-Signature-256`, constant-time compare)
    - Poller: `git ls-remote origin refs/heads/<branch>` every N seconds, compare to last deployed SHA
-   - Manual "Deploy" button / API call
+   - "Check for update" button / API call
 2. **Enqueue** — insert a `deployments` row (`queued`) and a `jobs` row.
-3. **Fetch** — executor claims the job, then in `/var/lib/autohoster/sites/{siteId}/src`:
+3. **Fetch** — executor claims the job, then in `SITES_ROOT/<folder_name>`:
    `git fetch origin && git reset --hard origin/<branch>`.
 4. **Build** — via the site's runtime adapter (e.g. `docker build -t site-{id}:{sha}`).
-5. **Start (blue-green)** — start the new container on a new internal port.
+5. **Start** — Phase 1: stop old container, start new one publishing the site's port
+   (short downtime). Phase 3: blue-green — Caddy owns the public port and proxies to the
+   new container on an internal port.
 6. **Health check** — HTTP GET on the configured path until healthy or timeout.
-7. **Switch** — update the Caddy route to the new container.
+7. **Switch** (Phase 3) — update the Caddy route to the new container.
 8. **Cleanup** — stop the old container; keep the last N images for rollback.
-9. **Record** — mark deployment `healthy` or `failed`; a failed deploy leaves the old
-   version running.
+9. **Record** — mark deployment `healthy` or `failed`; update `deployed_sha` and
+   `last_deployed_at`.
 
 Live build/run logs are streamed to the browser with **Server-Sent Events** using the
 HTMX SSE extension.
 
 ---
 
-## 4. Runtime Adapters
+## 6. Runtime Adapters
 
 Every way of running a site implements one Go interface:
 
@@ -101,14 +273,16 @@ type RuntimeAdapter interface {
 	Build(ctx context.Context, site Site, commitSha string, logs io.Writer) (artifactRef string, err error)
 	Start(ctx context.Context, site Site, artifactRef string) (endpoint string, err error)
 	Stop(ctx context.Context, site Site) error
+	Restart(ctx context.Context, site Site) error
 	HealthCheck(ctx context.Context, site Site, endpoint string) (bool, error)
+	Stats(ctx context.Context, site Site) (SiteStats, error)
 	StreamLogs(ctx context.Context, site Site, out io.Writer) error
 }
 ```
 
 | Adapter | Build | Restart | Phase |
 |---|---|---|---|
-| `dockerfile` | Docker SDK `ImageBuild` | Blue-green container swap | 1 |
+| `dockerfile` | Docker SDK `ImageBuild` | Container restart / swap | 1 |
 | `compose` | `docker compose build` | `docker compose up -d` | 4 |
 | `systemd` | Repo build command (e.g. `npm ci && npm run build`) | `systemctl restart site-{id}` | 4 |
 | `pm2` | Repo build command | `pm2 reload site-{id}` | 4 |
@@ -118,43 +292,76 @@ type RuntimeAdapter interface {
 
 ---
 
-## 5. Data Model (MySQL)
+## 7. Data Model (MySQL)
 
 ```sql
 CREATE TABLE users (
-    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    username      VARCHAR(64)  NOT NULL UNIQUE,
-    password_hash VARCHAR(255) NOT NULL,          -- argon2id
-    totp_secret   VARBINARY(255) NULL,            -- encrypted
-    created_at    DATETIME(6)  NOT NULL
+    id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    username          VARCHAR(64)    NOT NULL UNIQUE,
+    password_hash     VARCHAR(255)   NOT NULL,        -- argon2id
+    totp_secret       VARBINARY(255) NOT NULL,        -- encrypted
+    failed_logins     INT UNSIGNED   NOT NULL DEFAULT 0,
+    locked_until      DATETIME(6)    NULL,
+    created_at        DATETIME(6)    NOT NULL
+);
+
+CREATE TABLE settings (                             -- single row, id = 1
+    id                TINYINT UNSIGNED PRIMARY KEY,
+    port_range_start  SMALLINT UNSIGNED NOT NULL,
+    port_range_end    SMALLINT UNSIGNED NOT NULL,
+    updated_at        DATETIME(6)    NOT NULL,
+    updated_by        BIGINT UNSIGNED NULL,
+    CHECK (id = 1),
+    CHECK (port_range_start >= 1024 AND port_range_start <= port_range_end)
+);
+
+CREATE TABLE sessions (
+    id_hash           BINARY(32)     PRIMARY KEY,     -- SHA-256 of session token; raw token only in cookie
+    user_id           BIGINT UNSIGNED NOT NULL,
+    csrf_token        BINARY(32)     NOT NULL,
+    ip                VARCHAR(45)    NOT NULL,
+    user_agent        VARCHAR(255)   NOT NULL,
+    created_at        DATETIME(6)    NOT NULL,
+    last_seen_at      DATETIME(6)    NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE sites (
     id                BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    name              VARCHAR(128) NOT NULL UNIQUE,
-    repo_url          VARCHAR(512) NOT NULL,
-    branch            VARCHAR(255) NOT NULL DEFAULT 'main',
+    name              VARCHAR(128)   NOT NULL UNIQUE,
+    folder_name       VARCHAR(63)    NOT NULL UNIQUE, -- SITES_ROOT/<folder_name>
+    repo_url          VARCHAR(512)   NOT NULL,
+    branch            VARCHAR(255)   NOT NULL DEFAULT 'main',
     runtime_type      ENUM('dockerfile','compose','systemd','pm2') NOT NULL,
-    build_config      JSON         NULL,          -- dockerfile path, build cmd, ports...
-    domain            VARCHAR(255) NULL,
-    internal_port     INT UNSIGNED NULL,
-    health_check_path VARCHAR(255) NOT NULL DEFAULT '/',
-    deploy_key        VARBINARY(4096) NULL,       -- encrypted SSH private key
-    webhook_secret    VARBINARY(255)  NULL,       -- encrypted
-    env_vars          VARBINARY(65535) NULL,      -- encrypted JSON
-    auto_deploy       BOOLEAN      NOT NULL DEFAULT TRUE,
-    poll_interval_sec INT UNSIGNED NULL,          -- NULL = webhook only
-    created_at        DATETIME(6)  NOT NULL,
-    updated_at        DATETIME(6)  NOT NULL
+    build_config      JSON           NULL,            -- dockerfile path, build cmd...
+    host_port         SMALLINT UNSIGNED NOT NULL UNIQUE, -- auto-assigned from settings port range
+    container_port    SMALLINT UNSIGNED NULL,         -- port the app listens on inside container
+    health_check_path VARCHAR(255)   NOT NULL DEFAULT '/',
+    deploy_key        VARBINARY(4096) NULL,           -- encrypted SSH private key
+    webhook_secret    VARBINARY(255) NULL,            -- encrypted
+    env_vars          BLOB           NULL,            -- encrypted JSON
+    auto_deploy       BOOLEAN        NOT NULL DEFAULT TRUE,
+    poll_interval_sec INT UNSIGNED   NULL,            -- NULL = webhook only
+    status            ENUM('unknown','up','down','deploying','stopped') NOT NULL DEFAULT 'unknown',
+    status_checked_at DATETIME(6)    NULL,
+    container_id      VARCHAR(64)    NULL,
+    started_at        DATETIME(6)    NULL,            -- for uptime
+    restart_count     INT UNSIGNED   NOT NULL DEFAULT 0,
+    deployed_sha      CHAR(40)       NULL,
+    last_deployed_at  DATETIME(6)    NULL,
+    created_at        DATETIME(6)    NOT NULL,
+    updated_at        DATETIME(6)    NOT NULL
 );
 
 CREATE TABLE deployments (
     id           BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     site_id      BIGINT UNSIGNED NOT NULL,
     commit_sha   CHAR(40)     NOT NULL,
+    commit_msg   VARCHAR(255) NULL,
     trigger_type ENUM('webhook','poll','manual','rollback') NOT NULL,
+    triggered_by BIGINT UNSIGNED NULL,               -- user id for manual
     status       ENUM('queued','building','starting','healthy','failed','rolled_back') NOT NULL,
-    artifact_ref VARCHAR(255) NULL,               -- e.g. image tag site-12:abc123
+    artifact_ref VARCHAR(255) NULL,                  -- e.g. image tag site-12:abc123
     error        TEXT         NULL,
     started_at   DATETIME(6)  NULL,
     finished_at  DATETIME(6)  NULL,
@@ -165,12 +372,15 @@ CREATE TABLE deployments (
 
 CREATE TABLE jobs (
     id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    deployment_id BIGINT UNSIGNED NOT NULL,
+    site_id       BIGINT UNSIGNED NOT NULL,
+    action        ENUM('check','deploy','start','stop','restart','rollback') NOT NULL,
+    deployment_id BIGINT UNSIGNED NULL,
     status        ENUM('pending','running','done','failed') NOT NULL DEFAULT 'pending',
-    locked_by     VARCHAR(128) NULL,              -- executor id
+    locked_by     VARCHAR(128) NULL,                 -- executor id
     locked_at     DATETIME(6)  NULL,
     attempts      INT UNSIGNED NOT NULL DEFAULT 0,
     created_at    DATETIME(6)  NOT NULL,
+    FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE,
     FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE,
     INDEX idx_jobs_pending (status, created_at)
 );
@@ -183,6 +393,30 @@ CREATE TABLE deploy_logs (
     created_at    DATETIME(6)  NOT NULL,
     FOREIGN KEY (deployment_id) REFERENCES deployments(id) ON DELETE CASCADE,
     INDEX idx_logs_deployment (deployment_id, id)
+);
+
+CREATE TABLE site_metrics (                         -- sampled every 15 s, kept 7 days
+    site_id       BIGINT UNSIGNED NOT NULL,
+    sampled_at    DATETIME(6)  NOT NULL,
+    cpu_percent   FLOAT        NOT NULL,
+    mem_bytes     BIGINT UNSIGNED NOT NULL,
+    mem_limit     BIGINT UNSIGNED NULL,
+    net_rx_gbps   DOUBLE       NOT NULL,
+    net_tx_gbps   DOUBLE       NOT NULL,
+    health_ms     INT UNSIGNED NULL,
+    PRIMARY KEY (site_id, sampled_at),
+    FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE CASCADE
+);
+
+CREATE TABLE audit_log (                            -- append-only
+    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id       BIGINT UNSIGNED NULL,
+    action        VARCHAR(64)  NOT NULL,             -- login_ok, login_fail, site_stop, ...
+    site_id       BIGINT UNSIGNED NULL,
+    ip            VARCHAR(45)  NOT NULL,
+    detail        JSON         NULL,                 -- never contains secrets
+    created_at    DATETIME(6)  NOT NULL,
+    INDEX idx_audit_time (created_at)
 );
 ```
 
@@ -199,27 +433,33 @@ UPDATE jobs SET status = 'running', locked_by = ?, locked_at = NOW(6), attempts 
 COMMIT;
 ```
 
-All timestamps are stored in UTC.
+All timestamps are stored in UTC. Only one job per site runs at a time.
 
 ---
 
-## 6. Project Layout (proposed)
+## 8. Project Layout (proposed)
 
 ```
 AutoHoster/
 ├── cmd/autohoster/main.go        # subcommands: serve, executor, migrate, user add
 ├── internal/
-│   ├── config/                   # env / TOML config loading
+│   ├── config/                   # env / TOML config loading + validation
 │   ├── db/                       # sqlc output, connection setup
 │   │   ├── migrations/           # goose SQL migrations
 │   │   └── queries/              # .sql files for sqlc
-│   ├── server/                   # chi router, handlers, middleware, auth, sessions
-│   ├── web/                      # templ components (.templ) + static/ (htmx.min.js, css)
+│   ├── server/                   # chi router, handlers, middleware
+│   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting
+│   ├── audit/                    # audit log writer
+│   ├── web/                      # templ components (.templ), SVG sparklines
+│   │   └── static/               # htmx.min.js, htmx-sse.js, app.css
 │   ├── webhook/                  # signature verification per git host
 │   ├── poller/                   # git ls-remote polling loop
 │   ├── executor/                 # job loop, pipeline orchestration
+│   ├── monitor/                  # status checks + metrics sampling
 │   ├── runtime/                  # RuntimeAdapter + dockerfile/compose/systemd/pm2
 │   ├── gitops/                   # clone/fetch with deploy keys
+│   ├── sitefs/                   # SITES_ROOT path resolution + validation
+│   ├── ports/                    # port range settings + free-port assignment
 │   ├── proxy/                    # Caddy admin API client
 │   └── secrets/                  # AES-256-GCM encryption of secrets at rest
 ├── deploy/                       # systemd units, example docker-compose for MySQL
@@ -229,39 +469,107 @@ AutoHoster/
 
 ---
 
-## 7. Security & Privacy
+## 9. Security
 
-- **Docker socket = root.** Only the executor process has access; consider
-  `docker-socket-proxy` to whitelist API calls.
-- **Dashboard auth:** argon2id passwords, TOTP 2FA, secure/HttpOnly/SameSite cookies,
-  CSRF tokens on all state-changing forms (HTMX sends them via `hx-headers`).
-- **Webhooks:** reject anything without a valid HMAC signature.
-- **Secrets at rest:** deploy keys, webhook secrets and env vars encrypted with
-  AES-256-GCM in the application before they reach MySQL; master key kept outside the
-  database (env var or key file with `0600` permissions). Never written to logs.
-- **Site isolation:** one Docker network per site, non-root containers, CPU/memory
-  limits, `--read-only` root filesystem where possible.
-- **MySQL:** dedicated least-privilege user, bound to localhost/private network only.
-- **Privacy:** fully self-hosted; no telemetry, no external CDNs (all static assets
-  vendored), configurable log retention.
+Security is a hard requirement. The dashboard can control containers, which is
+equivalent to root on the host, so it is treated as a high-value target.
+
+### 9.1 Network exposure
+- Dashboard binds to **LAN / VPN only** by default (e.g. WireGuard or Tailscale for
+  remote access). Never exposed directly to the internet.
+- Webhook receiver runs on a **separate listener/port** that serves only
+  `POST /hooks/{siteId}`, so it can be exposed without exposing the dashboard.
+- HTTPS everywhere (Caddy or built-in TLS), HSTS enabled, TLS 1.2+ only.
+
+### 9.2 Authentication & sessions
+- argon2id password hashing (64 MiB memory, 3 iterations, 4 threads, 16-byte salt).
+- **TOTP 2FA mandatory from Phase 1** for every user.
+- Login rate limiting per IP and per username; account lockout with backoff after
+  repeated failures; generic "invalid credentials" message.
+- Server-side sessions in MySQL: 256-bit random token, only its SHA-256 stored.
+  Cookie: `__Host-session`, `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`.
+- Session ID rotated on login; idle timeout 30 min, absolute timeout 12 h; "log out
+  all sessions" button.
+- Re-authentication (password or TOTP) required for sensitive actions: delete site,
+  change deploy key, change env vars, manage users.
+
+### 9.3 Web hardening
+- CSRF: per-session token sent by HTMX via `hx-headers`, checked on every non-GET,
+  plus `Origin` header check, plus `SameSite=Strict`.
+- Strict Content Security Policy, no inline scripts or styles:
+  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;
+  connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`.
+- HTMX configured for CSP: `includeIndicatorStyles: false`, `allowEval: false`,
+  `allowScriptTags: false`, `selfRequestsOnly: true`.
+- Headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Permissions-Policy` locked down, `Cross-Origin-Opener-Policy: same-origin`.
+- All output auto-escaped by templ; generic error pages (no stack traces).
+- Request body size limits and server timeouts (`ReadHeaderTimeout`, etc.).
+
+### 9.4 Input validation
+- Repo URL: only `https://` and `ssh://` / `git@` forms; no `file://`, `ext::` or local paths.
+- `folder_name`: strict regex + `filepath.Rel` containment check (see §3).
+- Ports: always inside the configured port range, unique, never a deny-listed port
+  (AutoHoster's own ports, MySQL, Caddy) — see §4.4.
+- Branch names validated with `git check-ref-format`.
+
+### 9.5 Command execution
+- Never use a shell. Always `exec.CommandContext(ctx, "git", args...)` with an argument
+  list and `--` before user-supplied values.
+- Git run with `GIT_TERMINAL_PROMPT=0`, `-c protocol.file.allow=never`,
+  `-c protocol.ext.allow=never`, and `GIT_SSH_COMMAND` pointing to a temp key file
+  (`0600`, deleted after use) with `StrictHostKeyChecking=yes` and a managed
+  `known_hosts`.
+- Timeouts on every git/build command.
+
+### 9.6 Docker & executor
+- Only the executor can reach the Docker socket; put **docker-socket-proxy** in front of
+  it and allow only the API calls needed.
+- Site containers: non-root user where possible, `--cap-drop=ALL`,
+  `--security-opt=no-new-privileges`, CPU/memory/PID limits, one Docker network per
+  site, `--read-only` root filesystem where possible, no privileged mode, no host
+  network, no bind-mounting the Docker socket into sites.
+
+### 9.7 Data protection
+- Secrets (deploy keys, webhook secrets, TOTP secrets, env vars) encrypted with
+  AES-256-GCM in the application before they reach MySQL; master key outside the
+  database (key file `0600` or env var). Secret values are never sent back to the browser.
+- MySQL: dedicated least-privilege user, TLS connection, bound to localhost/private
+  network, all queries parameterised (sqlc).
+- Logs scrubbed of secrets; configurable retention for logs and metrics.
+- Encrypted backups of the database and master key (stored separately).
+
+### 9.8 Auditing & supply chain
+- Append-only audit log of logins (success/fail) and every action, with user, IP, time.
+- Minimal dependencies; pinned versions in `go.sum`; `go mod verify`.
+- `govulncheck` and `gosec` in CI; static assets vendored with checked hashes.
+- No telemetry, no external CDNs or fonts, no outbound calls except to git hosts.
 
 ---
 
-## 8. Phases / Milestones
+## 10. Phases / Milestones
 
 ### Phase 1 — MVP
-- [ ] Go module, `cmd/autohoster` with `serve` / `executor` / `migrate` subcommands
-- [ ] MySQL connection, goose migrations, sqlc setup
-- [ ] Login (single admin user, argon2id)
-- [ ] Add/edit/delete site (repo URL, branch, Dockerfile runtime, port)
-- [ ] Manual deploy: clone/fetch → `docker build` → stop old / start new
+- [ ] Go module, `cmd/autohoster` with `serve` / `executor` / `migrate` / `user add`
+- [ ] MySQL connection (TLS), goose migrations, sqlc setup
+- [ ] Security baseline: login with argon2id + mandatory TOTP, sessions, CSRF, CSP,
+      security headers, rate limiting, audit log
+- [ ] `SITES_ROOT` config + safe folder handling
+- [ ] Settings page: port range stored in MySQL
+- [ ] Add/edit/delete site (repo URL, branch, folder, Dockerfile runtime) with automatic
+      port assignment from the range
+- [ ] Site list page (status, port, last update, commit) with 5 s refresh
+- [ ] Site detail page with Check for update / Start / Stop / Restart
+- [ ] Manual deploy: fetch → `docker build` → stop old / start new
+- [ ] Status monitor (container state + HTTP health check)
 - [ ] Deployment history + live log view (SSE)
 
-### Phase 2 — Automatic Deploys
-- [ ] Webhook endpoint with HMAC verification (GitHub first)
+### Phase 2 — Automatic Deploys & Metrics
+- [ ] Webhook listener (separate port) with HMAC verification (GitHub first)
 - [ ] Poller fallback
 - [ ] Private repos via per-site deploy keys
 - [ ] Encrypted env vars per site
+- [ ] Metrics sampling (CPU, memory, network in Gbps, health latency) + sparklines
 
 ### Phase 3 — Zero Downtime
 - [ ] Caddy integration (domains, automatic HTTPS)
@@ -270,20 +578,21 @@ AutoHoster/
 
 ### Phase 4 — More Runtimes
 - [ ] `compose`, `systemd`, `pm2` adapters
-- [ ] Container stats (CPU / memory / network) on dashboard
 
-### Phase 5 — Multi-Host
-- [ ] Executor as remote agent (outbound WebSocket/gRPC to server)
+### Phase 5 — Multi-Host & Users
+- [ ] Executor as remote agent (outbound connection to server, mutual TLS)
 - [ ] Assign sites to hosts
-- [ ] TOTP 2FA, multiple users
+- [ ] Multiple users with roles (admin / viewer)
 
 ---
 
-## 9. Open Questions
+## 11. Open Questions
 
+- Does AutoHoster run directly on the NAS, or on another machine with the NAS mounted
+  (NFS or SMB)?
+- Are sites reached by port only (`http://nas:8100`) or also by domain name?
 - Git hosts to support: GitHub only, or also GitLab / Gitea?
-- Will the dashboard be reachable from the internet (needed for webhooks), or
-  LAN/VPN only (polling only)?
+- Will the webhook port be reachable from the internet, or LAN/VPN only (polling only)?
 - Single server only for now, or multi-host early?
 - Do most target repos have a Dockerfile, or should we add auto-detection
   (e.g. Nixpacks) later?
