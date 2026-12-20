@@ -40,7 +40,7 @@ static files and embedded into the Go binary with `go:embed`.
 | Migrations | `github.com/pressly/goose/v3` |
 | Templates | `github.com/a-h/templ` (auto-escaping) |
 | Password hashing | `golang.org/x/crypto/argon2` (argon2id) |
-| TOTP 2FA | `github.com/pquerna/otp` |
+| TOTP 2FA | Own RFC 6238 code in `internal/auth` (HMAC-SHA1, 6 digits, 30 s), tested against the RFC vectors |
 | Rate limiting | `golang.org/x/time/rate` |
 | Config | One `.env` file (all settings, listed in `.env.example`); environment variables override it |
 | Logging | `log/slog` (standard library) |
@@ -184,7 +184,7 @@ server's local disk**, not on the NAS and not in the git checkout:
 | Site folders (git checkouts, uploaded files) | NAS `hosted/` | **NAS automatic snapshots** |
 | Persistent site data | AutoHoster server `/var/lib/autohoster/data/` | Nightly copy to the NAS (below), then NAS snapshots |
 | AutoHoster's MySQL database | AutoHoster server | Nightly encrypted dump to the NAS, then NAS snapshots |
-| Encryption master key | AutoHoster server (`0600` key file) | Kept **separately** from the database backups (e.g. offline / password manager) |
+| Encryption master key | AutoHoster server (`AUTOHOSTER_MASTER_KEY` in the `0600` `.env`) | Kept **separately** from the database backups (e.g. offline / password manager) |
 | Docker images | AutoHoster server | Not backed up: rebuilt from the site folder |
 
 - Persistent data and the database are **not** on the NAS, so the NAS snapshots don't
@@ -1048,7 +1048,11 @@ equivalent to root on the host, so it is treated as a high-value target.
   containers publish on `127.0.0.1` or rules go in Docker's `DOCKER-USER` chain.
 
 ### 9.2 Authentication & sessions
-- argon2id password hashing (64 MiB memory, 3 iterations, 4 threads, 16-byte salt).
+- argon2id password hashing (64 MiB memory, 3 iterations, 4 threads, 16-byte salt),
+  NFKC-normalised input, at most 4 hashes at once.
+- Password rules: 12–128 characters, not in the offline common-password list, not
+  at least 5 different characters, doesn't contain the username.
+- TOTP codes are accepted for ±30 s, and a code from an already used time step is refused.
 - **TOTP 2FA mandatory from Phase 1** for every user.
 - Login rate limiting per IP and per username; account lockout with backoff after
   repeated failures; generic "invalid credentials" message.
@@ -1108,7 +1112,9 @@ equivalent to root on the host, so it is treated as a high-value target.
 ### 9.7 Data protection
 - Secrets (deploy keys, webhook secrets, TOTP secrets, env vars) encrypted with
   AES-256-GCM in the application before they reach MySQL; master key outside the
-  database (key file `0600` or env var). Secret values are never sent back to the browser.
+  database (`AUTOHOSTER_MASTER_KEY` in the `0600` `.env`, or an environment variable).
+  Each encrypted value is bound to its table, column and row, so it can't be moved to
+  another row. Secret values are never sent back to the browser.
 - MySQL: separate least-privilege accounts for migrations and runtime (§7), the runtime
   account can only read `admins` and only append to `audit_log`, `REQUIRE SSL` on both
   accounts, bound to localhost/private network, all queries parameterised (sqlc).

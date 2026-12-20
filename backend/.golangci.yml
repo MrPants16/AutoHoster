@@ -57,6 +57,9 @@ linters:
       # The integration harness starts its MySQL container with the docker CLI.
       - path: test/integration/harness_test\.go
         text: G204
+      # Test tables are full of made-up passwords.
+      - path: _test\.go
+        text: G101
 
 formatters:
   enable:

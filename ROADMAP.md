@@ -116,14 +116,25 @@ so no script mistakes them for success.
 *Status:* done. The 14 integration tests pass against MySQL 8.4, and the full flow
 (`accounts-sql` → `migrate` → `migrate status`) works against the dev MySQL.
 
-### Step 3 — Crypto & security helpers
+### Step 3 — Crypto & security helpers ✔
 **Goal:** small, well-tested building blocks used everywhere else. (§9.2, §9.7)
 
-- [ ] Master key loading (`0600` check), AES-256-GCM encrypt/decrypt
-- [ ] argon2id hash/verify (64 MiB, 3 iterations, 4 threads)
-- [ ] Random tokens (256-bit) + SHA-256 hashing for sessions, invites, reset links
-- [ ] TOTP generate/verify (with clock skew window)
-- [ ] Offline common-password list check
+- [x] Master key: loaded from `AUTOHOSTER_MASTER_KEY` in `.env` (Step 1 already refuses a
+      `.env` that other users can read, and checks the key is 32 bytes).
+      `internal/secrets`: AES-256-GCM, key derived with HKDF-SHA256, and every value
+      bound to where it is stored (e.g. `users.totp_secret:42`), so an encrypted value
+      copied into another row or column fails to decrypt
+- [x] argon2id hash/verify (64 MiB, 3 iterations, 4 threads), PHC format, checked
+      against hashes made by an independent library (argon2-cffi). Passwords are NFKC
+      normalised; at most 4 hashes run at once (64 MiB each); `DummyVerify` makes
+      unknown usernames take as long as known ones; older settings ask for a rehash
+- [x] Random tokens (256-bit, base64url) + SHA-256 hashing for sessions, invites, reset links
+- [x] TOTP generate/verify (±1 step clock skew), checked against the RFC 6238 test
+      vectors. **Changed:** our own ~60 lines instead of `pquerna/otp`, one dependency
+      less; it also refuses a code from an already used time step (replay protection)
+- [x] Offline common-password list check (Django's list of about 20,000 passwords, embedded,
+      BSD-3, see `THIRD_PARTY_NOTICES.md`), plus length 12–128, at least 5 different characters and
+      "contains the username" rules; username rules and reserved names
 
 **Done when:** unit tests cover all helpers, including wrong-key and tampered-data cases.
 
@@ -148,7 +159,10 @@ so no script mistakes them for success.
 - [ ] `autohoster invite create` (CLI) for the first account
 - [ ] Register via invite: form, live username check, password rules, 2FA enrolment
       (QR code as server-rendered SVG), invite used up on success
-- [ ] Login + 2FA step, lockout and rate limits, generic errors
+- [ ] Login + 2FA step, lockout and rate limits, generic errors (`auth.DummyVerify`
+      for unknown usernames)
+- [ ] Migration: `users.totp_last_step` (the last TOTP time step used), needed for
+      `auth.VerifyTOTP`'s replay protection
 - [ ] Sessions in MySQL (`__Host-session`), ID rotation, idle/absolute timeouts, logout
 - [ ] Re-auth (`POST /reauth`, 5-minute window) for sensitive actions
 - [ ] Reset links (password + 2FA), `/reset` flow
