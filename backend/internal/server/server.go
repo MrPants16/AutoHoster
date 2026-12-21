@@ -16,6 +16,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mrpants16/autohoster/backend/internal/accounts"
 	"github.com/mrpants16/autohoster/backend/internal/ratelimit"
 	"github.com/mrpants16/autohoster/backend/internal/web"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
@@ -63,7 +64,9 @@ type Options struct {
 	DB Pinger
 	// SitesRoot is checked by /healthz (the mount marker file must exist).
 	SitesRoot string
-	Logger    *slog.Logger
+	// Accounts is the account logic (login, sessions, sign-up, …).
+	Accounts *accounts.Service
+	Logger   *slog.Logger
 }
 
 // Server holds the dashboard and webhook handlers.
@@ -71,6 +74,8 @@ type Server struct {
 	options   Options
 	logger    *slog.Logger
 	assets    *web.Assets
+	accounts  *accounts.Service
+	limits    authLimits
 	dashboard http.Handler
 	webhook   http.Handler
 }
@@ -90,13 +95,22 @@ func New(options Options) (*Server, error) {
 	if options.BaseURL == "" {
 		return nil, errors.New("server: base URL is required")
 	}
+	if options.Accounts == nil {
+		return nil, errors.New("server: accounts service is required")
+	}
 	var assets *web.Assets
 	var err error
 	assets, err = web.LoadAssets()
 	if err != nil {
 		return nil, err
 	}
-	var server *Server = &Server{options: options, logger: options.Logger, assets: assets}
+	var server *Server = &Server{
+		options:  options,
+		logger:   options.Logger,
+		assets:   assets,
+		accounts: options.Accounts,
+		limits:   newAuthLimits(),
+	}
 	server.dashboard = server.dashboardRoutes()
 	server.webhook = server.webhookRoutes()
 	return server, nil
@@ -141,11 +155,40 @@ func (s *Server) dashboardRoutes() http.Handler {
 	router.Method(http.MethodHead, web.StaticPrefix+"*", s.assets)
 	router.Get("/healthz", s.handleHealthz)
 
-	// Pages: every request below gets the CSRF cookie and token, and every
-	// unsafe request is checked.
+	// Pages: every request below has its session looked up, gets the CSRF
+	// cookie and token, and every unsafe request is checked.
 	router.Group(func(pages chi.Router) {
-		pages.Use(csrf.middleware(s.renderError))
-		pages.Get("/", s.handleHome)
+		pages.Use(s.loadIdentity, csrf.middleware(s.renderError))
+
+		// Public and half-finished (pending) steps.
+		pages.Get("/login", s.handleLoginPage)
+		pages.Post("/login", s.handleLogin)
+		pages.Get("/login/2fa", s.handleLoginCodePage)
+		pages.Post("/login/2fa", s.handleLoginCode)
+		pages.Get("/register", s.handleRegisterPage)
+		pages.Post("/register/check/username", s.handleUsernameCheck)
+		pages.Post("/register", s.handleRegister)
+		pages.Get("/register/2fa", s.handleRegisterEnrollPage)
+		pages.Post("/register/2fa", s.handleRegisterEnroll)
+		pages.Get("/reset", s.handleResetPage)
+		pages.Post("/reset", s.handleReset)
+		pages.Get("/reset/2fa", s.handleResetEnrollPage)
+		pages.Post("/reset/2fa", s.handleResetEnroll)
+
+		// Logged in.
+		pages.Group(func(user chi.Router) {
+			user.Use(s.requireUser)
+			user.Get("/", s.handleHome)
+			user.Post("/logout", s.handleLogout)
+			user.Post("/reauth", s.handleReauth)
+			user.Get("/account", s.handleAccount)
+			user.Post("/account/password", s.handleChangePassword)
+			user.With(s.requireReauth("/account")).Post("/account/2fa/reset", s.handleStartTOTPReset)
+			user.Post("/account/2fa/confirm", s.handleConfirmTOTPReset)
+			user.Post("/account/sessions/revoke-all", s.handleRevokeOtherSessions)
+			user.Post("/account/sessions/{publicID}/revoke", s.handleRevokeSession)
+			user.Get("/audit", s.handleAudit)
+		})
 	})
 	return router
 }
@@ -175,7 +218,14 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 
 // page builds the data every full page needs.
 func (s *Server) page(r *http.Request, title string) components.Page {
-	return components.Page{Title: title, CSRFToken: CSRFToken(r.Context())}
+	var page components.Page = components.Page{Title: title, CSRFToken: CSRFToken(r.Context())}
+	var identity accounts.Identity
+	var ok bool
+	identity, ok = IdentityFrom(r.Context())
+	if ok {
+		page.User = &components.User{Username: identity.Username, IsAdmin: identity.IsAdmin}
+	}
+	return page
 }
 
 // render writes a templ component as HTML.
@@ -191,6 +241,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, comp
 // errorMessages are the only texts error pages show.
 var errorMessages map[int]string = map[int]string{
 	http.StatusBadRequest:            "Bad request.",
+	http.StatusUnauthorized:          "Please log in.",
 	http.StatusForbidden:             "This request was refused. Reload the page and try again.",
 	http.StatusNotFound:              "Page not found.",
 	http.StatusMethodNotAllowed:      "This action isn't allowed here.",

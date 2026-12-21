@@ -1,0 +1,116 @@
+package components
+
+import "strconv"
+
+// Account is the "My account" page.
+templ Account(page Page, view AccountView) {
+	@layout(page) {
+		<div class="page-header">
+			<h1 class="page-title">My account</h1>
+		</div>
+		if view.Notice != "" {
+			<p class="notice" role="status">{ view.Notice }</p>
+		}
+		<div class="panel-grid">
+			<section class="panel">
+				<h2 class="section-title">Account</h2>
+				<dl class="facts">
+					<dt>Username</dt>
+					<dd class="mono">{ view.Username }</dd>
+					<dt>Role</dt>
+					<dd>{ view.Role }</dd>
+					<dt>Site limit</dt>
+					<dd>
+						{ strconv.FormatUint(uint64(view.MaxSites), 10) }
+						if view.SiteCreationBlocked {
+							<span class="muted">(creating new sites is blocked)</span>
+						}
+					</dd>
+					<dt>Registered</dt>
+					<dd>{ FormatTime(view.CreatedAt) }</dd>
+					<dt>Last login</dt>
+					<dd>
+						if view.LastLoginAt != nil {
+							{ FormatTime(*view.LastLoginAt) }
+						} else {
+							—
+						}
+					</dd>
+					<dt>Two-factor</dt>
+					<dd>On</dd>
+				</dl>
+				<form class="form" method="post" action="/account/2fa/reset">
+					@csrfField(page)
+					<button class="button button-secondary" type="submit">Set up 2FA on a new device</button>
+				</form>
+			</section>
+			<section class="panel">
+				<h2 class="section-title">Change password</h2>
+				<form class="form" method="post" action="/account/password">
+					@csrfField(page)
+					<label class="field">
+						<span class="field-label">Current password</span>
+						<input class="field-input" type="password" name="currentPassword" autocomplete="current-password" required/>
+					</label>
+					@fieldError(view.PasswordErrors, "currentPassword")
+					<label class="field">
+						<span class="field-label">New password</span>
+						<input class="field-input" type="password" name="newPassword" autocomplete="new-password" minlength="12" maxlength="128" required/>
+					</label>
+					@fieldError(view.PasswordErrors, "newPassword")
+					<label class="field">
+						<span class="field-label">Repeat new password</span>
+						<input class="field-input" type="password" name="newPasswordRepeat" autocomplete="new-password" required/>
+					</label>
+					@fieldError(view.PasswordErrors, "newPasswordRepeat")
+					<div class="form-actions">
+						<button class="button" type="submit">Change password</button>
+					</div>
+					<p class="muted">All your other sessions are logged out.</p>
+				</form>
+			</section>
+		</div>
+		<section class="section">
+			<div class="page-header">
+				<h2 class="section-title">Sessions</h2>
+				<form class="inline-form" method="post" action="/account/sessions/revoke-all">
+					@csrfField(page)
+					<button class="button button-secondary" type="submit">Log out all other sessions</button>
+				</form>
+			</div>
+			<div class="table-wrap">
+				<table class="data-table">
+					<thead>
+						<tr>
+							<th scope="col">Logged in</th>
+							<th scope="col">Last active</th>
+							<th scope="col">IP</th>
+							<th scope="col">Browser</th>
+							<th scope="col"></th>
+						</tr>
+					</thead>
+					<tbody>
+						for _, session := range view.Sessions {
+							<tr>
+								<td>{ FormatTime(session.CreatedAt) }</td>
+								<td>{ FormatTime(session.LastSeenAt) }</td>
+								<td class="mono">{ session.IP }</td>
+								<td class="cell-truncate" title={ session.UserAgent }>{ session.UserAgent }</td>
+								<td>
+									if session.Current {
+										<span class="muted">this session</span>
+									} else {
+										<form class="inline-form" method="post" action={ templ.SafeURL("/account/sessions/" + session.PublicID + "/revoke") }>
+											@csrfField(page)
+											<button class="link-button" type="submit">Log out</button>
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	}
+}

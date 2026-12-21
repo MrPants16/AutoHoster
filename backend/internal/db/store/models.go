@@ -12,6 +12,67 @@ import (
 	"time"
 )
 
+type AuthFlowsKind string
+
+const (
+	AuthFlowsKindLogin    AuthFlowsKind = "login"
+	AuthFlowsKindRegister AuthFlowsKind = "register"
+	AuthFlowsKindReset    AuthFlowsKind = "reset"
+)
+
+func (e *AuthFlowsKind) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = AuthFlowsKind(s)
+	case string:
+		*e = AuthFlowsKind(s)
+	default:
+		return fmt.Errorf("unsupported scan type for AuthFlowsKind: %T", src)
+	}
+	return nil
+}
+
+type NullAuthFlowsKind struct {
+	AuthFlowsKind AuthFlowsKind
+	Valid         bool // Valid is true if AuthFlowsKind is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullAuthFlowsKind) Scan(value interface{}) error {
+	if value == nil {
+		ns.AuthFlowsKind, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.AuthFlowsKind.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullAuthFlowsKind) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.AuthFlowsKind), nil
+}
+
+func (e AuthFlowsKind) Valid() bool {
+	switch e {
+	case AuthFlowsKindLogin,
+		AuthFlowsKindRegister,
+		AuthFlowsKindReset:
+		return true
+	}
+	return false
+}
+
+func AllAuthFlowsKindValues() []AuthFlowsKind {
+	return []AuthFlowsKind{
+		AuthFlowsKindLogin,
+		AuthFlowsKindRegister,
+		AuthFlowsKindReset,
+	}
+}
+
 type DeployLogsStream string
 
 const (
@@ -623,8 +684,18 @@ type AuditLog struct {
 	Action    string
 	SiteID    *uint64
 	Ip        string
-	Detail    json.RawMessage
+	Detail    []byte
 	CreatedAt time.Time
+}
+
+type AuthFlow struct {
+	IDHash      []byte
+	Kind        AuthFlowsKind
+	UserID      uint64
+	InviteID    *uint64
+	FailedCodes uint32
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
 }
 
 type DeployLog struct {
@@ -679,11 +750,12 @@ type Job struct {
 type Session struct {
 	IDHash     []byte
 	UserID     uint64
-	CsrfToken  []byte
 	Ip         string
 	UserAgent  string
 	CreatedAt  time.Time
 	LastSeenAt time.Time
+	PublicID   string
+	ReauthAt   sql.NullTime
 }
 
 type Setting struct {
@@ -754,4 +826,6 @@ type User struct {
 	LockedUntil         sql.NullTime
 	LastLoginAt         sql.NullTime
 	CreatedAt           time.Time
+	TotpLastStep        int64
+	PendingTotpSecret   []byte
 }

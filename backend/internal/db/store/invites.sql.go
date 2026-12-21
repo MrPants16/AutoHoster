@@ -60,3 +60,30 @@ func (q *Queries) GetInviteByTokenHash(ctx context.Context, tokenHash []byte) (I
 	)
 	return i, err
 }
+
+const useInvite = `-- name: UseInvite :execrows
+UPDATE invites SET used_by = ?, used_at = ?
+WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+`
+
+type UseInviteParams struct {
+	UsedBy       *uint64
+	UsedAt       sql.NullTime
+	ID           uint64
+	NotExpiredAt time.Time
+}
+
+// Only one account can use an invite: of two sign-ups racing for it, only
+// the first changes a row.
+func (q *Queries) UseInvite(ctx context.Context, arg UseInviteParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, useInvite,
+		arg.UsedBy,
+		arg.UsedAt,
+		arg.ID,
+		arg.NotExpiredAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}

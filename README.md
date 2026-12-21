@@ -153,7 +153,12 @@ make dev-db-accounts                     # database + AutoHoster's two MySQL acc
 ./bin/autohoster migrate                 # create the tables
 make test-integration                    # database tests against a throwaway MySQL (Docker)
 ./bin/autohoster serve                   # the dashboard on AUTOHOSTER_LISTEN_ADDR
+./bin/autohoster invite create --label me   # one-time sign-up link for the first account
 ```
+
+Make your account admin with one SQL statement afterwards
+([`deploy/mysql/README.md`](deploy/mysql/README.md) §3); that page also shows
+`autohoster reset create` for a lost password or 2FA device.
 
 For a local dashboard set `AUTOHOSTER_BASE_URL=http://localhost:8080` and open exactly that
 address (buttons and forms only work from the origin in `AUTOHOSTER_BASE_URL`).

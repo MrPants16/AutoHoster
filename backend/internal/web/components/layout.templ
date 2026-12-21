@@ -10,7 +10,7 @@ templ layout(page Page) {
 		<head>
 			<meta charset="utf-8"/>
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
-			<meta name="referrer" content="no-referrer"/>
+			<meta name="referrer" content="same-origin"/>
 			<meta name="color-scheme" content="light dark"/>
 			<meta name="robots" content="noindex, nofollow"/>
 			<meta name="htmx-config" content={ web.HtmxConfig }/>
@@ -22,11 +22,48 @@ templ layout(page Page) {
 		<body hx-headers={ csrfHeaders(page.CSRFToken) }>
 			<header class="top-bar">
 				<a class="top-bar-brand" href="/">AutoHoster</a>
+				if page.User != nil {
+					<nav class="top-bar-nav" aria-label="Main">
+						<a class="top-bar-link" href="/">Sites</a>
+						<a class="top-bar-link" href="/audit">Audit log</a>
+					</nav>
+				}
 				<span class="top-bar-spacer"></span>
+				if page.User != nil {
+					<a class="top-bar-link" href="/account">
+						{ page.User.Username }
+						if page.User.IsAdmin {
+							<span class="role-badge">admin</span>
+						}
+					</a>
+					<form class="inline-form" method="post" action="/logout">
+						@csrfField(page)
+						<button class="link-button top-bar-link" type="submit">Log out</button>
+					</form>
+				}
 			</header>
 			<main class="page">
 				{ children... }
 			</main>
 		</body>
 	</html>
+}
+
+// csrfField is the hidden CSRF token every form sends.
+templ csrfField(page Page) {
+	<input type="hidden" name="csrfToken" value={ page.CSRFToken }/>
+}
+
+// fieldError shows the error for one form field, if any.
+templ fieldError(errors map[string]string, field string) {
+	if message, ok := errors[field]; ok {
+		<p class="field-error" id={ field + "Error" } role="alert">{ Sentence(message) }</p>
+	}
+}
+
+// formError shows an error for the whole form.
+templ formError(message string) {
+	if message != "" {
+		<p class="form-error" role="alert">{ Sentence(message) }</p>
+	}
 }

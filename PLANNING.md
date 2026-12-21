@@ -894,7 +894,8 @@ generates typed Go code from them into `backend/internal/db/store/`.
 | `users` | Accounts: username (unique, case-insensitive), status (`setup` / `active` / `disabled`), argon2id hash, encrypted TOTP secret, reset token hash, site limit (`max_sites`, default `0`), **Block new sites**, login lockout | No role column: admin rights live in `admins` |
 | `admins` | One row per admin account | **Written only by hand in MySQL.** The runtime account can only read it. Its foreign key has no `ON DELETE`, so an admin's `users` row can't be deleted |
 | `invites` | SHA-256 of the invite token, label, creator, expiry, used by/at, revoked at | Raw token exists only in the link |
-| `sessions` | SHA-256 of the session token, CSRF token, IP, user agent, created / last seen | Deleted with the user |
+| `sessions` | SHA-256 of the session token, random public ID (for "log out this session"), IP, user agent, created / last seen, last re-authentication | Deleted with the user. CSRF tokens are derived from the session hash, not stored |
+| `auth_flows` | Half-finished logins, sign-ups and resets (password step done, 2FA not yet): SHA-256 of the flow token, kind, user, invite (sign-ups only), wrong codes, expiry | Deleted with the user or invite; expired rows removed every 5 minutes |
 | `settings` | Single row (`id = 1`): port range | `CHECK`: one row, start ≥ 1024, start ≤ end |
 | `sites` | Owner, name (unique per owner), folder name (unique), repo/branch, site type + JSON settings, host/container port, data mount path, encrypted deploy key / webhook secret / env vars, status, uptime fields | `CHECK`s: owner set unless archived; folder name matches `^[a-z0-9][a-z0-9-]{0,62}$`; repo and branch both set or both empty; auto-deploy only with a repo; host port ≥ 1024. No `ON DELETE` on the owner: sites are archived before their owner is deleted |
 | `deployments` | One build/deploy: commit, trigger, status, image tag, error, times | Deleted with the site |
@@ -1061,7 +1062,14 @@ equivalent to root on the host, so it is treated as a high-value target.
 - Server-side sessions in MySQL: 256-bit random token, only its SHA-256 stored.
   Cookie: `__Host-session`, `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`.
 - Session ID rotated on login; idle timeout 30 min, absolute timeout 12 h; "log out
-  all sessions" button.
+  all sessions" button. `last_seen_at` is written at most once a minute.
+- Wrong 2FA codes count towards the lockout too; a login step is dropped after 5 wrong
+  codes or 5 minutes. Unfinished sign-ups are deleted after 1 hour.
+- Forms work without JavaScript (plain POST, `303` on success, `422` with errors). The
+  re-authentication page sends people back to the page they came from; they repeat the
+  action there (nothing is retried automatically).
+- Recovery without the dashboard: `autohoster reset create --username NAME` on the server
+  prints a one-time reset link for any account, admins included.
 - Re-authentication (password or TOTP) required for sensitive actions: delete site,
   change deploy key, change env vars, create invites, change a site limit, disable /
   delete / reset an account.
@@ -1087,7 +1095,7 @@ equivalent to root on the host, so it is treated as a high-value target.
 - HTMX configured for CSP: `includeIndicatorStyles: false`, `allowEval: false`,
   `allowScriptTags: false`, `selfRequestsOnly: true`; and `historyCacheSize: 0`, so
   no page content is stored in the browser's localStorage.
-- Headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+- Headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` (no referrer to other sites; `no-referrer` would make browsers send `Origin: null` on form posts),
   `Permissions-Policy` locked down, `Cross-Origin-Opener-Policy: same-origin`,
   `Cross-Origin-Resource-Policy: same-origin`, `X-Frame-Options: DENY`,
   `Cache-Control: no-store` (static files: immutable, content-hashed names),

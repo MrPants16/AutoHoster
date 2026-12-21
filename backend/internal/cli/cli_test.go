@@ -86,6 +86,12 @@ func TestUsageErrors(t *testing.T) {
 		{"invite", "create", "--label", "bad\x07label"},
 		{"invite", "create", "--label", "Sam", "--expires", "10m"},
 		{"invite", "create", "--label", "Sam", "--expires", "800h"},
+		{"reset"},
+		{"reset", "create"},
+		{"reset", "create", "--username", "  "},
+		{"reset", "create", "--username", "sam", "--expires", "10m"},
+		{"reset", "create", "--username", "sam", "--expires", "200h"},
+		{"reset", "create", "--username", "sam", "extra"},
 	}
 	for _, args := range cases {
 		var result runResult = runCLI(ctx, nil, args...)
@@ -134,10 +140,27 @@ func TestExecutorStopsOnSignal(t *testing.T) {
 	}
 }
 
+func TestAccountCommandsFailWithoutDatabase(t *testing.T) {
+	var environ []string = append(validEnviron(t), "AUTOHOSTER_DB_PORT=1", "AUTOHOSTER_DB_TLS=off")
+	var cases [][]string = [][]string{
+		{"invite", "create", "--label", "Sam"},
+		{"reset", "create", "--username", "sam"},
+	}
+	for _, args := range cases {
+		var fullArgs []string = append([]string{"--env-file", noEnvFile}, args...)
+		var result runResult = runCLI(context.Background(), environ, fullArgs...)
+		if result.code != exitError || !strings.Contains(result.stderr, "connect to MySQL") {
+			t.Errorf("%v: code %d, stderr %q", args, result.code, result.stderr)
+		}
+		if result.stdout != "" {
+			t.Errorf("%v: printed a link without a database: %q", args, result.stdout)
+		}
+	}
+}
+
 func TestNotBuiltYetCommandsFail(t *testing.T) {
 	var ctx context.Context = context.Background()
 	var cases [][]string = [][]string{
-		{"invite", "create", "--label", "Sam"},
 		{"backup"},
 	}
 	for _, args := range cases {

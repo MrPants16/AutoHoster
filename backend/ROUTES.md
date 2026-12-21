@@ -22,7 +22,7 @@ MySQL (the `jobs` table).
 | Level | Meaning |
 |---|---|
 | `public` | No session needed |
-| `pending` | Half-finished login / sign-up / reset (password step done, 2FA step not yet) |
+| `pending` | Half-finished login / sign-up / reset (password step done, 2FA step not yet), kept in the `auth_flows` table and the `__Host-flow` cookie |
 | `user` | Logged-in account, any role |
 | `admin` | Logged-in account with a row in the `admins` table (set only by hand in MySQL). **Anyone else gets `404`**, so admin routes look like they don't exist |
 | `reauth` | Also needs a re-authentication within the last 5 minutes (see `POST /reauth`) |
@@ -70,7 +70,7 @@ Common status codes:
 | `202` | A job was queued (start, stop, deploy, …); the fragment shows the new state |
 | `303` | Redirect after success |
 | `400` | Action doesn't apply to this site (e.g. *Check for update* on a site without repo) |
-| `401` | Re-authentication needed: fragment with the re-auth dialog, `HX-Trigger: reauthRequired` |
+| `401` | Re-authentication needed: the "Confirm it's you" page (htmx requests also get `HX-Trigger: reauthRequired`) |
 | `403` | CSRF/Origin check failed, site limit reached, or new sites blocked |
 | `404` | Not found, not yours, or admin route for a non-admin |
 | `409` | Conflict: another job is running for this site, port just taken, range change blocked |
@@ -88,7 +88,7 @@ Common status codes:
 `Content-Security-Policy` (strict, no inline scripts/styles),
 `Strict-Transport-Security` (only when `AUTOHOSTER_BASE_URL` is https),
 `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
-`Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
+`Referrer-Policy: same-origin` (not `no-referrer`: that makes browsers send `Origin: null` on form posts, which the CSRF check refuses), `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
 `Cross-Origin-Resource-Policy`, `Cache-Control: no-store` on everything except `/static/*`.
 
 Every page sets the `__Host-csrf` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`) if the
@@ -109,12 +109,15 @@ Login page. Already logged in → `303 /`.
 | `password` | string | required |
 
 - **Success:** creates a short-lived `pending` state (5 min) → `303 /login/2fa`.
-- **Failure:** `200` login page with the generic message "Invalid username or password".
+- **Failure:** `422` login page with the generic message "Invalid username or password."
   Same message and timing whether the user exists or not.
-- Locked account → same generic message. Too many attempts → `429`.
+- Locked account → same generic message. Five failures (wrong passwords and wrong 2FA
+  codes) lock the account for 1 minute, then 2, 4, 8, up to 15 minutes.
+- Too many attempts → `429` with `Retry-After` (10 a minute per IP, 5 a minute per username).
+- Already logged in → `303 /`.
 
 ### `GET /login/2fa` — `pending`
-TOTP code form.
+TOTP code form. No valid login step → `303 /login`.
 
 ### `POST /login/2fa` — `pending` · rate-limited
 | Field | Type | Rules |
@@ -122,8 +125,10 @@ TOTP code form.
 | `code` | string | 6 digits |
 
 - **Success:** new session (`__Host-session` cookie, ID rotated) → `303 /`.
-- **Failure:** `200` form with "Invalid code". After 5 failures the pending state is
-  dropped → back to `/login`.
+- **Failure:** `422` form with "Invalid code." A code works only once (the last used
+  time step is stored). After 5 wrong codes, or after 5 minutes, the pending state is
+  dropped → `422` login page ("Too many wrong codes. Log in again." or "This step has
+  expired. Start again.").
 
 ### `POST /logout` — `user`
 Deletes the session → `303 /login`.
@@ -133,15 +138,20 @@ Deletes the session → `303 /login`.
 |---|---|---|
 | `password` | string | either `password` … |
 | `code` | string | … or a 6-digit TOTP `code` |
+| `next` | string | where to go afterwards: a path on this dashboard (anything else → `/`) |
 
-- **Success:** marks the session as re-authenticated for 5 minutes → `200` fragment that
-  closes the dialog, `HX-Trigger: reauthDone` (the original action is then retried).
-- **Failure:** `422` dialog with error.
+- **Flow:** a `reauth` route without a fresh confirmation answers `401` with the
+  "Confirm it's you" page, whose form posts here with `next` set to the page the action
+  came from. Plain forms, no script: after confirming, the person repeats the action.
+- **Success:** marks the session as re-authenticated for 5 minutes → `303 {next}`.
+- **Failure:** `422` form with "Wrong password or code." Rate-limited per account.
 
 ### `GET /register?invite={token}` — `public`
 - Valid invite → sign-up page (shows the invite label and expiry).
-- No / invalid / used / expired / revoked invite → `200` "AutoHoster is invite-only.
-  Ask an admin for an invite link." (same page for every invalid case).
+- No invite → `404` "AutoHoster is invite-only. Ask an admin for an invite link."
+- Invalid / used / expired / revoked invite → `404` "This invite link is not valid"
+  (same page for every invalid case).
+- Already logged in → `409` "Log out first to use this link." (same for `/reset`).
 
 ### `POST /register/check/username` — `public` · rate-limited
 | Field | Type | Rules |
@@ -161,7 +171,9 @@ Returns a fragment: "✔ available" or the error (format, reserved, taken).
 
 - **Success:** creates the account with `status = 'setup'`, `max_sites = 0` →
   `pending` state → `303 /register/2fa`.
-- **Failure:** `422` form with errors. Invalid invite → the invite-only page.
+- **Failure:** `422` form with errors. Invalid invite → the invalid-invite page.
+- The invite is only used up when 2FA is confirmed. If two people start with the same
+  invite, the first to confirm wins; the other's half-made account is deleted.
 
 ### `GET /register/2fa` — `pending`
 2FA setup page: QR code (SVG, generated server-side), the secret as text for manual
@@ -173,12 +185,14 @@ entry, and a code field.
 | `code` | string | 6 digits, valid for the new secret |
 
 - **Success:** account → `active`, invite marked used, session created → `303 /`.
-- **Failure:** `422` with "Invalid code".
+- **Failure:** `422` with "Invalid code." Expired step → `404` "Open your invite link again".
 - Unfinished sign-ups are deleted after 1 hour.
 
 ### `GET /reset?token={token}` — `public`
-Account reset page (from an admin-issued reset link). Invalid/expired → generic
-"link not valid" page.
+Account reset page (from a reset link made by an admin, or on the server with
+`autohoster reset create --username NAME`, which also works for admins). Making the link
+clears the password and 2FA and ends every session at once. Invalid/expired/used →
+`404` "This reset link is not valid".
 
 ### `POST /reset` — `public` · rate-limited
 | Field | Type | Rules |
@@ -432,24 +446,27 @@ notification settings (Phase 5).
 | `newPassword` | string | 12–128 chars, not common |
 | `newPasswordRepeat` | string | equals `newPassword` |
 
-`200` toast; all **other** sessions are logged out. `422` on errors.
+`303 /account?done=password` (notice on the page); all **other** sessions are logged out.
+`422` page with field errors. Rate-limited per account.
 
 ### `POST /account/2fa/reset` — `user` + `reauth`
-Starts 2FA re-enrolment → fragment with a new QR code and secret.
+Starts 2FA re-enrollment → page with a new QR code and secret. The old secret keeps
+working until the new one is confirmed. Without a fresh re-authentication → `401`.
 
 ### `POST /account/2fa/confirm` — `user`
 | Field | Type | Rules |
 |---|---|---|
 | `code` | string | 6 digits, valid for the new secret |
 
-`200` → new secret active, other sessions logged out. `422` invalid code.
+`303 /account?done=2fa` → new secret active, other sessions logged out. `422` invalid
+code. Nothing in progress → `303 /account`.
 
 ### `POST /account/sessions/{sessionPublicId}/revoke` — `user`
 Ends one of the user's own sessions (`sessionPublicId` is a random public ID, not the
-token). Returns the updated sessions fragment.
+token) → `303 /account?done=session`. Unknown or not yours → `404`.
 
 ### `POST /account/sessions/revoke-all` — `user`
-Ends all sessions except the current one. Returns the updated fragment.
+Ends all sessions except the current one → `303 /account?done=sessions`.
 
 ### `POST /account/notifications` — `user` · Phase 5
 | Field | Type | Rules |
@@ -469,8 +486,10 @@ Audit log page.
 |---|---|---|
 | `page` | int | ≥ 1 |
 | `action` | string | optional filter |
-| `siteId` | int | optional, own sites only |
-| `from`, `to` | date | optional, UTC |
+| `siteId` | int | optional, own sites only *(not built yet: comes with sites)* |
+| `from`, `to` | date | optional, UTC *(not built yet)* |
+
+50 entries a page, newest first.
 
 Users see their own entries (including admin actions on their sites). Admins
 additionally see account-level events (§4.5), never file paths of others' sites.

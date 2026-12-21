@@ -125,8 +125,9 @@ func TestServeAnswersHealthzAndHome(t *testing.T) {
 	}
 	body, _ = io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "No sites yet.") {
-		t.Errorf("/: %d", response.StatusCode)
+	// Not logged in: the client follows the redirect to the login page.
+	if response.StatusCode != http.StatusOK || response.Request.URL.Path != "/login" || !strings.Contains(string(body), `action="/login"`) {
+		t.Errorf("/: %d at %s", response.StatusCode, response.Request.URL.Path)
 	}
 	if response.Header.Get("Content-Security-Policy") == "" {
 		t.Error("no CSP header")

@@ -10,6 +10,8 @@ import (
 	"hash"
 	"net/http"
 	"strings"
+
+	"github.com/mrpants16/autohoster/backend/internal/accounts"
 )
 
 // CSRF protection (PLANNING.md §9.3), three layers:
@@ -23,9 +25,9 @@ import (
 //  3. It must also carry the CSRF token, in the X-CSRF-Token header (htmx
 //     sends it through hx-headers on <body>) or in a csrfToken form field.
 //
-// The token is HMAC-SHA256(csrfKey, random secret in the __Host-csrf
-// cookie). Another site can neither read the cookie nor compute the token.
-// Step 5 adds the session to the HMAC input, so tokens change on login.
+// The token is HMAC-SHA256(csrfKey, random secret in the __Host-csrf cookie
+// + the session's hash). Another site can neither read the cookie nor
+// compute the token, and every login gives new tokens.
 
 const (
 	csrfCookieName  string = "__Host-csrf"
@@ -54,20 +56,34 @@ type csrfProtector struct {
 	origin string // e.g. "https://autohoster.lan"
 }
 
-// tokenFor computes the token that belongs to a cookie secret.
-func (p *csrfProtector) tokenFor(secret []byte) string {
+// tokenFor computes the token that belongs to a cookie secret and a
+// session (nil when nobody is logged in).
+func (p *csrfProtector) tokenFor(secret []byte, sessionHash []byte) string {
 	var mac hash.Hash = hmac.New(sha256.New, p.key)
 	_, _ = mac.Write([]byte(csrfTokenLabel))
 	_, _ = mac.Write(secret)
+	_, _ = mac.Write([]byte{'|'})
+	_, _ = mac.Write(sessionHash)
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // validToken compares a supplied token with the expected one in constant time.
-func (p *csrfProtector) validToken(secret []byte, supplied string) bool {
+func (p *csrfProtector) validToken(secret []byte, sessionHash []byte, supplied string) bool {
 	if supplied == "" {
 		return false
 	}
-	return hmac.Equal([]byte(p.tokenFor(secret)), []byte(supplied))
+	return hmac.Equal([]byte(p.tokenFor(secret, sessionHash)), []byte(supplied))
+}
+
+// sessionHashOf returns the logged-in session's hash, or nil.
+func sessionHashOf(ctx context.Context) []byte {
+	var identity accounts.Identity
+	var ok bool
+	identity, ok = IdentityFrom(ctx)
+	if !ok {
+		return nil
+	}
+	return identity.SessionHash
 }
 
 // originAllowed checks the Origin and Sec-Fetch-Site headers.
@@ -124,7 +140,8 @@ func (p *csrfProtector) middleware(failed func(http.ResponseWriter, *http.Reques
 					SameSite: http.SameSiteStrictMode,
 				})
 			}
-			var ctx context.Context = context.WithValue(r.Context(), csrfTokenKey{}, p.tokenFor(secret))
+			var sessionHash []byte = sessionHashOf(r.Context())
+			var ctx context.Context = context.WithValue(r.Context(), csrfTokenKey{}, p.tokenFor(secret, sessionHash))
 			r = r.WithContext(ctx)
 
 			if !isSafeMethod(r.Method) {
@@ -148,7 +165,7 @@ func (p *csrfProtector) middleware(failed func(http.ResponseWriter, *http.Reques
 					}
 					supplied = r.PostForm.Get(csrfFormField)
 				}
-				if !p.validToken(secret, supplied) {
+				if !p.validToken(secret, sessionHash, supplied) {
 					failed(w, r, http.StatusForbidden, errCSRF)
 					return
 				}

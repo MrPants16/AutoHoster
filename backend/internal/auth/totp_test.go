@@ -141,3 +141,15 @@ func TestTOTPSecretAndURI(t *testing.T) {
 		t.Errorf("unexpected query in %s", uri)
 	}
 }
+
+func TestGenerateTOTPMatchesVerify(t *testing.T) {
+	var now time.Time = time.Unix(1234567890, 0)
+	if GenerateTOTP(rfcSecret, now) != "005924" {
+		t.Errorf("got %s, want 005924", GenerateTOTP(rfcSecret, now))
+	}
+	var ok bool
+	_, ok = VerifyTOTP(rfcSecret, GenerateTOTP(rfcSecret, now), now, 0)
+	if !ok {
+		t.Error("generated code does not verify")
+	}
+}

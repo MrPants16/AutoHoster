@@ -37,7 +37,10 @@ func securityHeaders(sendHSTS bool) func(http.Handler) http.Handler {
 			header.Set("Content-Security-Policy", contentSecurityPolicy)
 			header.Set("X-Content-Type-Options", "nosniff")
 			header.Set("X-Frame-Options", "DENY")
-			header.Set("Referrer-Policy", "no-referrer")
+			// same-origin, not no-referrer: with no-referrer browsers send
+			// "Origin: null" on form POSTs, and the CSRF check needs the
+			// real origin. Other sites still get no referrer at all.
+			header.Set("Referrer-Policy", "same-origin")
 			header.Set("Permissions-Policy", permissionsPolicy)
 			header.Set("Cross-Origin-Opener-Policy", "same-origin")
 			header.Set("Cross-Origin-Resource-Policy", "same-origin")

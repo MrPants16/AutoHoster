@@ -30,6 +30,7 @@ const (
 	CommandMigrate      Command = "migrate"
 	CommandAccountsSQL  Command = "accounts-sql"
 	CommandInviteCreate Command = "invite create"
+	CommandResetCreate  Command = "reset create"
 	CommandBackup       Command = "backup"
 )
 
@@ -341,7 +342,7 @@ func (c Config) Validate(command Command) ([]string, error) {
 	case CommandAccountsSQL:
 		require(KeyDBPassword, c.Database.Password.IsSet())
 		require(KeyDBMigratePassword, c.Database.MigratePassword.IsSet())
-	case CommandInviteCreate:
+	case CommandInviteCreate, CommandResetCreate:
 		require(KeyBaseURL, c.BaseURL != "")
 	case CommandBackup:
 		requireDir(KeyDataRoot, c.DataRoot)

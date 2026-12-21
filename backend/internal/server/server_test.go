@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/mrpants16/autohoster/backend/internal/accounts"
 	"github.com/mrpants16/autohoster/backend/internal/web"
 )
 
@@ -46,7 +47,10 @@ func testServer(t *testing.T, database Pinger, sitesRoot string) (*Server, *byte
 		CSRFKey:        bytes.Repeat([]byte{9}, 32),
 		DB:             database,
 		SitesRoot:      sitesRoot,
-		Logger:         slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		// No database: only anonymous requests and malformed tokens are
+		// tested here; the rest is in test/integration.
+		Accounts: accounts.New(accounts.Options{Logger: slog.New(slog.DiscardHandler)}),
+		Logger:   slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,14 +77,14 @@ func serve(handler http.Handler, request *http.Request) *httptest.ResponseRecord
 func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 	var server *Server
 	server, _ = testServer(t, &fakeDB{}, "")
-	for _, path := range []string{"/", "/missing", "/static/app.css"} {
+	for _, path := range []string{"/", "/login", "/missing", "/static/app.css"} {
 		var response *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, path, nil))
 		var header http.Header = response.Header()
 		var want map[string]string = map[string]string{
 			"Content-Security-Policy":      contentSecurityPolicy,
 			"X-Content-Type-Options":       "nosniff",
 			"X-Frame-Options":              "DENY",
-			"Referrer-Policy":              "no-referrer",
+			"Referrer-Policy":              "same-origin",
 			"Cross-Origin-Opener-Policy":   "same-origin",
 			"Cross-Origin-Resource-Policy": "same-origin",
 			"Strict-Transport-Security":    hstsValue,
@@ -111,7 +115,12 @@ func TestCSPIsStrict(t *testing.T) {
 func TestNoHSTSOverHTTP(t *testing.T) {
 	var server *Server
 	var err error
-	server, err = New(Options{BaseURL: "http://localhost:8080", CSRFKey: bytes.Repeat([]byte{1}, 32), Logger: slog.New(slog.DiscardHandler)})
+	server, err = New(Options{
+		BaseURL:  "http://localhost:8080",
+		CSRFKey:  bytes.Repeat([]byte{1}, 32),
+		Accounts: accounts.New(accounts.Options{}),
+		Logger:   slog.New(slog.DiscardHandler),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,10 +134,10 @@ func TestNoHSTSOverHTTP(t *testing.T) {
 // "no inline code" rule: style attributes, <style>, inline <script>, on*= handlers.
 var inlineCode *regexp.Regexp = regexp.MustCompile(`(?i)\sstyle=|<style|<script(?:\s[^>]*)?>[^<]|\son[a-z]+=|javascript:`)
 
-func TestHomePageRenders(t *testing.T) {
+func TestLoginPageRenders(t *testing.T) {
 	var server *Server
 	server, _ = testServer(t, &fakeDB{}, "")
-	var response *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/", nil))
+	var response *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/login", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("status %d", response.Code)
 	}
@@ -138,7 +147,7 @@ func TestHomePageRenders(t *testing.T) {
 	var body string = response.Body.String()
 	for _, want := range []string{
 		"<!doctype html>",
-		"<title>Sites · AutoHoster</title>",
+		"<title>Log in · AutoHoster</title>",
 		`href="` + web.AssetPath("tokens.css") + `"`,
 		`href="` + web.AssetPath("app.css") + `"`,
 		`src="` + web.AssetPath("htmx.min.js") + `"`,
@@ -147,8 +156,9 @@ func TestHomePageRenders(t *testing.T) {
 		"&#34;includeIndicatorStyles&#34;:false",
 		"&#34;historyCacheSize&#34;:0",
 		"hx-headers=",
-		"No sites yet.",
-		"Net rx/tx (Gbps)",
+		`action="/login"`,
+		`name="csrfToken"`,
+		`autocomplete="current-password"`,
 	} {
 		if !strings.Contains(strings.ToLower(body), strings.ToLower(want)) {
 			t.Errorf("page lacks %q", want)
@@ -163,7 +173,7 @@ func TestHomePageRenders(t *testing.T) {
 	var secret []byte
 	var ok bool
 	secret, ok = readSecret(&http.Request{Header: http.Header{"Cookie": {cookie.String()}}})
-	if !ok || !(&csrfProtector{key: bytes.Repeat([]byte{9}, 32)}).validToken(secret, token) {
+	if !ok || !(&csrfProtector{key: bytes.Repeat([]byte{9}, 32)}).validToken(secret, nil, token) {
 		t.Error("page token doesn't match the cookie")
 	}
 }
@@ -268,13 +278,13 @@ func extractToken(t *testing.T, body string) string {
 func TestCSRFCookieAttributes(t *testing.T) {
 	var server *Server
 	server, _ = testServer(t, &fakeDB{}, "")
-	var response *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/", nil))
+	var response *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/login", nil))
 	var cookie *http.Cookie = csrfCookie(t, response)
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/" || cookie.Domain != "" {
 		t.Errorf("cookie attributes: %+v", cookie)
 	}
 	// With the cookie already set, it isn't sent again.
-	var request *http.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	var request *http.Request = httptest.NewRequest(http.MethodGet, "/login", nil)
 	request.AddCookie(cookie)
 	if serve(server.Dashboard(), request).Header().Get("Set-Cookie") != "" {
 		t.Error("cookie set again although the browser has one")
@@ -284,11 +294,11 @@ func TestCSRFCookieAttributes(t *testing.T) {
 func TestCSRFChecks(t *testing.T) {
 	var server *Server
 	server, _ = testServer(t, &fakeDB{}, "")
-	var first *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/", nil))
+	var first *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/login", nil))
 	var cookie *http.Cookie = csrfCookie(t, first)
 	var token string = extractToken(t, first.Body.String())
 
-	var otherResponse *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/", nil))
+	var otherResponse *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/login", nil))
 	var otherCookie *http.Cookie = csrfCookie(t, otherResponse)
 
 	type csrfCase struct {
@@ -353,7 +363,7 @@ func TestCSRFChecks(t *testing.T) {
 func TestBodyLimit(t *testing.T) {
 	var server *Server
 	server, _ = testServer(t, &fakeDB{}, "")
-	var first *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/", nil))
+	var first *httptest.ResponseRecorder = serve(server.Dashboard(), httptest.NewRequest(http.MethodGet, "/login", nil))
 	var cookie *http.Cookie = csrfCookie(t, first)
 	var token string = extractToken(t, first.Body.String())
 

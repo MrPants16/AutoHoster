@@ -7,7 +7,8 @@ package store
 
 import (
 	"context"
-	"encoding/json"
+	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -21,7 +22,7 @@ type InsertAuditLogParams struct {
 	Action    string
 	SiteID    *uint64
 	Ip        string
-	Detail    json.RawMessage
+	Detail    []byte
 	CreatedAt time.Time
 }
 
@@ -36,4 +37,148 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 		arg.CreatedAt,
 	)
 	return err
+}
+
+const listAuditForAdmin = `-- name: ListAuditForAdmin :many
+SELECT a.id, a.user_id, u.username, a.action, a.site_id, a.ip, a.detail, a.created_at
+FROM audit_log a
+LEFT JOIN users u ON u.id = a.user_id
+WHERE (a.user_id = ? OR a.action IN (/*SLICE:account_actions*/?))
+  AND (? = '' OR a.action = ?)
+ORDER BY a.id DESC
+LIMIT ? OFFSET ?
+`
+
+type ListAuditForAdminParams struct {
+	UserID         *uint64
+	AccountActions []string
+	ActionFilter   string
+	Limit          int32
+	Offset         int32
+}
+
+type ListAuditForAdminRow struct {
+	ID        uint64
+	UserID    *uint64
+	Username  sql.NullString
+	Action    string
+	SiteID    *uint64
+	Ip        string
+	Detail    []byte
+	CreatedAt time.Time
+}
+
+// An admin's own entries plus every account's account-level events.
+func (q *Queries) ListAuditForAdmin(ctx context.Context, arg ListAuditForAdminParams) ([]ListAuditForAdminRow, error) {
+	query := listAuditForAdmin
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.UserID)
+	if len(arg.AccountActions) > 0 {
+		for _, v := range arg.AccountActions {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:account_actions*/?", strings.Repeat(",?", len(arg.AccountActions))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:account_actions*/?", "NULL", 1)
+	}
+	queryParams = append(queryParams, arg.ActionFilter)
+	queryParams = append(queryParams, arg.ActionFilter)
+	queryParams = append(queryParams, arg.Limit)
+	queryParams = append(queryParams, arg.Offset)
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAuditForAdminRow{}
+	for rows.Next() {
+		var i ListAuditForAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Username,
+			&i.Action,
+			&i.SiteID,
+			&i.Ip,
+			&i.Detail,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAuditForUser = `-- name: ListAuditForUser :many
+SELECT a.id, a.user_id, u.username, a.action, a.site_id, a.ip, a.detail, a.created_at
+FROM audit_log a
+LEFT JOIN users u ON u.id = a.user_id
+WHERE a.user_id = ?
+  AND (? = '' OR a.action = ?)
+ORDER BY a.id DESC
+LIMIT ? OFFSET ?
+`
+
+type ListAuditForUserParams struct {
+	UserID       *uint64
+	ActionFilter string
+	Limit        int32
+	Offset       int32
+}
+
+type ListAuditForUserRow struct {
+	ID        uint64
+	UserID    *uint64
+	Username  sql.NullString
+	Action    string
+	SiteID    *uint64
+	Ip        string
+	Detail    []byte
+	CreatedAt time.Time
+}
+
+// One account's own entries, newest first.
+func (q *Queries) ListAuditForUser(ctx context.Context, arg ListAuditForUserParams) ([]ListAuditForUserRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAuditForUser,
+		arg.UserID,
+		arg.ActionFilter,
+		arg.ActionFilter,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAuditForUserRow{}
+	for rows.Next() {
+		var i ListAuditForUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Username,
+			&i.Action,
+			&i.SiteID,
+			&i.Ip,
+			&i.Detail,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

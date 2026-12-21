@@ -87,6 +87,10 @@ var commandKeys map[Command][]string = map[Command][]string{
 		KeyBaseURL, KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
 		KeyLogLevel, KeyLogFormat,
 	},
+	CommandResetCreate: {
+		KeyBaseURL, KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
+		KeyLogLevel, KeyLogFormat,
+	},
 	CommandBackup: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
 		KeyDataRoot, KeyBackupDir, KeyBackupAgeRecipient, KeyLogLevel, KeyLogFormat,

@@ -1,0 +1,94 @@
+// Package audit writes the append-only audit log (who did what, when, from
+// where). The runtime MySQL account can only insert and read audit_log, so
+// entries can't be changed or deleted from AutoHoster.
+package audit
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/mrpants16/autohoster/backend/internal/db/store"
+)
+
+// Action names. They are stored as text, so never rename one.
+const (
+	ActionInviteCreate      string = "invite_create"
+	ActionRegister          string = "register"
+	ActionLoginOK           string = "login_ok"
+	ActionLoginFail         string = "login_fail"
+	ActionTOTPFail          string = "totp_fail"
+	ActionLogout            string = "logout"
+	ActionReauthOK          string = "reauth_ok"
+	ActionReauthFail        string = "reauth_fail"
+	ActionPasswordChange    string = "password_change"
+	ActionTOTPReset         string = "totp_reset"
+	ActionSessionRevoke     string = "session_revoke"
+	ActionSessionsRevokeAll string = "sessions_revoke_all"
+	ActionResetLinkCreate   string = "reset_link_create"
+	ActionResetComplete     string = "reset_complete"
+)
+
+// AccountActions are the account-level events admins see for every account
+// (PLANNING.md §4.5). Everything else is visible only to its own account.
+var AccountActions []string = []string{
+	ActionInviteCreate, ActionRegister, ActionLoginOK, ActionLoginFail,
+	ActionResetLinkCreate, ActionResetComplete,
+}
+
+// AllActions lists every action, for the audit page's filter.
+var AllActions []string = []string{
+	ActionInviteCreate, ActionRegister, ActionLoginOK, ActionLoginFail, ActionTOTPFail,
+	ActionLogout, ActionReauthOK, ActionReauthFail, ActionPasswordChange, ActionTOTPReset,
+	ActionSessionRevoke, ActionSessionsRevokeAll, ActionResetLinkCreate, ActionResetComplete,
+}
+
+// SourceCLI is the "IP" of entries made with the autohoster command line.
+const SourceCLI string = "cli"
+
+// maxIPLength is the size of the ip column.
+const maxIPLength int = 45
+
+// Entry is one audit log line.
+type Entry struct {
+	// UserID is the account that acted (or was acted on, e.g. a failed
+	// login); nil if unknown.
+	UserID *uint64
+	Action string
+	SiteID *uint64
+	// IP is the client address, or SourceCLI.
+	IP string
+	// Detail is stored as JSON. It must never contain secrets, passwords,
+	// tokens or file paths of other users' sites.
+	Detail map[string]string
+}
+
+// Write stores an entry. Pass the transaction's queries when the entry
+// belongs to a change, so both are stored or neither.
+func Write(ctx context.Context, queries *store.Queries, now time.Time, entry Entry) error {
+	var detail []byte
+	if len(entry.Detail) > 0 {
+		var err error
+		detail, err = json.Marshal(entry.Detail)
+		if err != nil {
+			return fmt.Errorf("audit: encode detail: %w", err)
+		}
+	}
+	var ip string = entry.IP
+	if len(ip) > maxIPLength {
+		ip = ip[:maxIPLength]
+	}
+	var err error = queries.InsertAuditLog(ctx, store.InsertAuditLogParams{
+		UserID:    entry.UserID,
+		Action:    entry.Action,
+		SiteID:    entry.SiteID,
+		Ip:        ip,
+		Detail:    detail,
+		CreatedAt: now.UTC(),
+	})
+	if err != nil {
+		return fmt.Errorf("audit: write %s: %w", entry.Action, err)
+	}
+	return nil
+}

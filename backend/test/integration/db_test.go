@@ -18,7 +18,7 @@ import (
 
 // schemaTables are all tables the migrations create.
 var schemaTables []string = []string{
-	"admins", "audit_log", "deploy_logs", "deployments", "invites", "jobs",
+	"admins", "audit_log", "auth_flows", "deploy_logs", "deployments", "invites", "jobs",
 	"sessions", "settings", "site_metrics", "sites", "users",
 }
 

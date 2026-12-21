@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/mrpants16/autohoster/backend/internal/accounts"
+	"github.com/mrpants16/autohoster/backend/internal/audit"
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/db"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
@@ -45,6 +47,16 @@ const (
 	maxInviteLabelRunes int           = 100
 )
 
+// Reset link lifetimes.
+const (
+	minResetExpiry time.Duration = time.Hour
+	maxResetExpiry time.Duration = 7 * 24 * time.Hour
+)
+
+// cleanupInterval is how often serve deletes expired sessions, half-finished
+// logins and unfinished sign-ups.
+const cleanupInterval time.Duration = 5 * time.Minute
+
 const usageText string = `AutoHoster: pulls, builds and runs your sites.
 
 Usage:
@@ -58,6 +70,9 @@ Commands:
   migrate         Create or update the tables and the runtime account's grants
   migrate status  List the migrations and whether they are applied
   invite create   Create an invite link (--label NAME [--expires 168h])
+  reset create    Create a reset link for an account, admins included
+                  (--username NAME [--expires 24h]); its password, 2FA and
+                  sessions stop working at once
   backup          Write an encrypted backup
   version         Print the version
   help            Show this help
@@ -115,7 +130,9 @@ func Run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer,
 	case "migrate":
 		return application.runMigrate(ctx, commandArgs)
 	case "invite":
-		return application.runInvite(commandArgs)
+		return application.runInvite(ctx, commandArgs)
+	case "reset":
+		return application.runReset(ctx, commandArgs)
 	case "backup":
 		return application.runBackup(commandArgs)
 	case "version":
@@ -216,26 +233,28 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 	}
 
 	var database *sql.DB
-	var err error
-	database, err = db.Open(ctx, settings.Database, db.AccountRuntime)
-	if err == nil {
-		defer func() { _ = database.Close() }()
-		err = db.CheckSchemaVersion(ctx, database)
-	}
-	if err != nil {
-		logger.Error("connect to MySQL", slog.Any("error", err))
-		if db.NeedsMigrate(err) {
-			logger.Error("the database is not set up or not up to date; run: autohoster migrate")
-		}
+	database, ok = openRuntimeDB(ctx, settings, logger)
+	if !ok {
 		return exitError
 	}
+	defer func() { _ = database.Close() }()
 
 	var csrfKey []byte
+	var err error
 	csrfKey, err = secrets.DeriveKey(settings.MasterKey.Reveal(), csrfKeyPurpose)
 	if err != nil {
 		logger.Error("derive keys", slog.Any("error", err))
 		return exitConfig
 	}
+	var box *secrets.Box
+	box, err = secrets.NewBox(settings.MasterKey.Reveal())
+	if err != nil {
+		logger.Error("set up encryption", slog.Any("error", err))
+		return exitConfig
+	}
+	var accountService *accounts.Service = accounts.New(accounts.Options{DB: database, Box: box, Logger: logger})
+	go accountService.RunCleanup(ctx, cleanupInterval)
+
 	var dashboard *server.Server
 	dashboard, err = server.New(server.Options{
 		BaseURL:        settings.BaseURL,
@@ -243,6 +262,7 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 		CSRFKey:        csrfKey,
 		DB:             database,
 		SitesRoot:      settings.SitesRoot,
+		Accounts:       accountService,
 		Logger:         logger,
 	})
 	if err != nil {
@@ -256,6 +276,28 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 	}
 	logger.Info("stopped")
 	return exitOK
+}
+
+// openRuntimeDB connects with the runtime account and checks that the
+// tables are up to date. It logs what went wrong.
+func openRuntimeDB(ctx context.Context, settings config.Config, logger *slog.Logger) (*sql.DB, bool) {
+	var database *sql.DB
+	var err error
+	database, err = db.Open(ctx, settings.Database, db.AccountRuntime)
+	if err == nil {
+		err = db.CheckSchemaVersion(ctx, database)
+		if err != nil {
+			_ = database.Close()
+		}
+	}
+	if err != nil {
+		logger.Error("connect to MySQL", slog.Any("error", err))
+		if db.NeedsMigrate(err) {
+			logger.Error("the database is not set up or not up to date; run: autohoster migrate")
+		}
+		return nil, false
+	}
+	return database, true
 }
 
 // csrfKeyPurpose names the key for CSRF tokens derived from the master key.
@@ -414,8 +456,9 @@ func isTerminal(writer io.Writer) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-// runInvite handles "invite create" (ROADMAP Step 5).
-func (a *app) runInvite(args []string) int {
+// runInvite handles "invite create": it prints a one-time sign-up link.
+// This is how the first account is made.
+func (a *app) runInvite(ctx context.Context, args []string) int {
 	if len(args) == 0 || args[0] != "create" {
 		return a.usageError("usage: autohoster invite create --label NAME [--expires 168h]")
 	}
@@ -439,7 +482,92 @@ func (a *app) runInvite(args []string) int {
 	if expires < minInviteExpiry || expires > maxInviteExpiry {
 		return a.usageError(fmt.Sprintf("invite create: --expires must be between %s and %s", minInviteExpiry, maxInviteExpiry))
 	}
-	return a.notBuiltYet(config.CommandInviteCreate, "invite links", 5)
+	var settings config.Config
+	var logger *slog.Logger
+	var code int
+	var ok bool
+	settings, logger, code, ok = a.loadConfig(config.CommandInviteCreate)
+	if !ok {
+		return code
+	}
+	var database *sql.DB
+	database, ok = openRuntimeDB(ctx, settings, logger)
+	if !ok {
+		return exitError
+	}
+	defer func() { _ = database.Close() }()
+
+	var accountService *accounts.Service = accounts.New(accounts.Options{DB: database, Logger: logger})
+	var token string
+	var expiresAt time.Time
+	token, expiresAt, err = accountService.CreateInvite(ctx, strings.TrimSpace(label), expires, nil, accounts.Client{IP: audit.SourceCLI})
+	if err != nil {
+		logger.Error("create invite", slog.Any("error", err))
+		return exitError
+	}
+	logger.Info("invite created; the link works once", slog.String("label", strings.TrimSpace(label)), slog.String("expires", expiresAt.Format(time.RFC3339)))
+	_, _ = fmt.Fprintln(a.stdout, settings.BaseURL+"/register?invite="+token)
+	return exitOK
+}
+
+// runReset handles "reset create": it clears an account's password, 2FA
+// and sessions and prints a one-time link to set them up again. Unlike the
+// dashboard, it also works for admins (it needs shell access to the server).
+func (a *app) runReset(ctx context.Context, args []string) int {
+	var usage string = "usage: autohoster reset create --username NAME [--expires 24h]"
+	if len(args) == 0 || args[0] != "create" {
+		return a.usageError(usage)
+	}
+	var flags *flag.FlagSet = flag.NewFlagSet("reset create", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var username string
+	var expires time.Duration
+	flags.StringVar(&username, "username", "", "the account to reset")
+	flags.DurationVar(&expires, "expires", accounts.DefaultResetLifetime, "how long the link works")
+	var err error = flags.Parse(args[1:])
+	if err != nil {
+		return a.usageError("reset create: " + err.Error())
+	}
+	if flags.NArg() > 0 {
+		return a.usageError(fmt.Sprintf("reset create: unexpected argument %q", flags.Arg(0)))
+	}
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return a.usageError("reset create: --username is required")
+	}
+	if expires < minResetExpiry || expires > maxResetExpiry {
+		return a.usageError(fmt.Sprintf("reset create: --expires must be between %s and %s", minResetExpiry, maxResetExpiry))
+	}
+	var settings config.Config
+	var logger *slog.Logger
+	var code int
+	var ok bool
+	settings, logger, code, ok = a.loadConfig(config.CommandResetCreate)
+	if !ok {
+		return code
+	}
+	var database *sql.DB
+	database, ok = openRuntimeDB(ctx, settings, logger)
+	if !ok {
+		return exitError
+	}
+	defer func() { _ = database.Close() }()
+
+	var accountService *accounts.Service = accounts.New(accounts.Options{DB: database, Logger: logger})
+	var token string
+	var expiresAt time.Time
+	token, expiresAt, err = accountService.CreateResetLink(ctx, username, expires, nil, accounts.Client{IP: audit.SourceCLI})
+	if errors.Is(err, accounts.ErrNotFound) {
+		logger.Error("no active account with this username", slog.String("username", username))
+		return exitError
+	}
+	if err != nil {
+		logger.Error("create reset link", slog.Any("error", err))
+		return exitError
+	}
+	logger.Info("reset link created; the account's password, 2FA and sessions no longer work", slog.String("username", username), slog.String("expires", expiresAt.Format(time.RFC3339)))
+	_, _ = fmt.Fprintln(a.stdout, settings.BaseURL+"/reset?token="+token)
+	return exitOK
 }
 
 // runBackup writes an encrypted backup (ROADMAP Step 15).

@@ -160,22 +160,27 @@ so no script mistakes them for success.
 
 **Done when:** the empty layout renders, header/CSP/CSRF tests pass and the CSS lint test passes.
 
-### Step 5 — Authentication
+### Step 5 — Authentication ✔
 **Goal:** people can join with an invite and log in with 2FA. (§4.5, §9.2)
 
-- [ ] `autohoster invite create` (CLI) for the first account
-- [ ] Register via invite: form, live username check, password rules, 2FA enrolment
-      (QR code as server-rendered SVG), invite used up on success
-- [ ] Login + 2FA step, lockout and rate limits, generic errors (`auth.DummyVerify`
-      for unknown usernames)
-- [ ] Migration: `users.totp_last_step` (the last TOTP time step used), needed for
-      `auth.VerifyTOTP`'s replay protection
-- [ ] Sessions in MySQL (`__Host-session`), ID rotation, idle/absolute timeouts, logout
-- [ ] Re-auth (`POST /reauth`, 5-minute window) for sensitive actions
-- [ ] Reset links (password + 2FA), `/reset` flow
-- [ ] My account page: change password, reset 2FA, sessions, log out everywhere
-- [ ] Audit log writer + `GET /audit` (own entries)
-- [ ] **Manual step:** make the first account admin with SQL (`INSERT INTO admins …`,
+- [x] `autohoster invite create` (CLI) for the first account, plus
+      `autohoster reset create --username NAME` for recovery (works for admins too)
+- [x] Register via invite: form, live username check, password rules, 2FA enrollment
+      (QR code as server-rendered SVG, dark-on-light in both themes), invite used up on success
+- [x] Login + 2FA step, lockout (wrong codes count too) and rate limits (per IP and per
+      username), generic errors (`auth.DummyVerify` for unknown usernames)
+- [x] Migration `00004_auth`: `users.totp_last_step` (replay protection, updated atomically),
+      `users.pending_totp_secret`, `sessions.public_id` / `reauth_at`, table `auth_flows`
+      for half-finished logins, sign-ups and resets
+- [x] Sessions in MySQL (`__Host-session`), ID rotation, idle/absolute timeouts, logout;
+      CSRF tokens bound to the session; cleanup every 5 minutes
+- [x] Re-auth (`POST /reauth`, 5-minute window) for sensitive actions
+- [x] Reset links (password + 2FA), `/reset` flow
+- [x] My account page: change password, reset 2FA, sessions, log out everywhere
+- [x] Audit log writer + `GET /audit` (own entries; admins also see account-level events)
+- [x] `Referrer-Policy: same-origin` (with `no-referrer` browsers send `Origin: null` on
+      form posts, which the CSRF check refuses; found in the browser test)
+- [ ] **Manual step (yours):** make the first account admin with SQL (`INSERT INTO admins …`,
       see `deploy/mysql/README.md`)
 
 **Done when:** invite → register → 2FA → login → logout works end to end; tests cover

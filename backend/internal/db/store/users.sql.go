@@ -11,18 +11,51 @@ import (
 	"time"
 )
 
+const activateTOTPSecret = `-- name: ActivateTOTPSecret :execrows
+UPDATE users SET totp_secret = ?, pending_totp_secret = NULL, totp_last_step = ?
+WHERE id = ? AND pending_totp_secret IS NOT NULL
+`
+
+type ActivateTOTPSecretParams struct {
+	TotpSecret   []byte
+	TotpLastStep int64
+	ID           uint64
+}
+
+// The new secret replaces the old one; the step of the confirming code
+// counts as used.
+func (q *Queries) ActivateTOTPSecret(ctx context.Context, arg ActivateTOTPSecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, activateTOTPSecret, arg.TotpSecret, arg.TotpLastStep, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const activateUser = `-- name: ActivateUser :execrows
+UPDATE users SET status = 'active' WHERE id = ? AND status = 'setup'
+`
+
+func (q *Queries) ActivateUser(ctx context.Context, id uint64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, activateUser, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const createUser = `-- name: CreateUser :execlastid
-INSERT INTO users (username, status, password_hash, totp_secret, invite_id, created_at)
+INSERT INTO users (username, status, password_hash, pending_totp_secret, invite_id, created_at)
 VALUES (?, ?, ?, ?, ?, ?)
 `
 
 type CreateUserParams struct {
-	Username     string
-	Status       UsersStatus
-	PasswordHash sql.NullString
-	TotpSecret   []byte
-	InviteID     *uint64
-	CreatedAt    time.Time
+	Username          string
+	Status            UsersStatus
+	PasswordHash      sql.NullString
+	PendingTotpSecret []byte
+	InviteID          *uint64
+	CreatedAt         time.Time
 }
 
 // New accounts always start with max_sites = 0. Admin rights can't be set
@@ -32,7 +65,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, 
 		arg.Username,
 		arg.Status,
 		arg.PasswordHash,
-		arg.TotpSecret,
+		arg.PendingTotpSecret,
 		arg.InviteID,
 		arg.CreatedAt,
 	)
@@ -40,6 +73,30 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, 
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+const deleteUnfinishedSignup = `-- name: DeleteUnfinishedSignup :exec
+DELETE FROM users WHERE id = ? AND status = 'setup'
+`
+
+func (q *Queries) DeleteUnfinishedSignup(ctx context.Context, id uint64) error {
+	_, err := q.db.ExecContext(ctx, deleteUnfinishedSignup, id)
+	return err
+}
+
+const deleteUnfinishedSignups = `-- name: DeleteUnfinishedSignups :execrows
+DELETE FROM users
+WHERE users.status = 'setup' AND users.created_at < ?
+  AND NOT EXISTS (SELECT 1 FROM admins a WHERE a.user_id = users.id)
+`
+
+// Sign-ups whose 2FA setup was never finished. Their invite stays usable.
+func (q *Queries) DeleteUnfinishedSignups(ctx context.Context, createdAt time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteUnfinishedSignups, createdAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteUser = `-- name: DeleteUser :execrows
@@ -55,8 +112,22 @@ func (q *Queries) DeleteUser(ctx context.Context, id uint64) (int64, error) {
 	return result.RowsAffected()
 }
 
+const finishReset = `-- name: FinishReset :execrows
+UPDATE users SET reset_token_hash = NULL, reset_token_expires = NULL
+WHERE id = ? AND reset_token_hash IS NOT NULL
+`
+
+func (q *Queries) FinishReset(ctx context.Context, id uint64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, finishReset, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, username, status, password_hash, totp_secret, max_sites, site_creation_blocked,
+SELECT id, username, status, password_hash, totp_secret, totp_last_step, pending_totp_secret,
+       reset_token_hash, reset_token_expires, max_sites, site_creation_blocked,
        failed_logins, locked_until, last_login_at, created_at,
        CAST(EXISTS (SELECT 1 FROM admins a WHERE a.user_id = users.id) AS UNSIGNED) AS is_admin
 FROM users
@@ -69,6 +140,10 @@ type GetUserByIDRow struct {
 	Status              UsersStatus
 	PasswordHash        sql.NullString
 	TotpSecret          []byte
+	TotpLastStep        int64
+	PendingTotpSecret   []byte
+	ResetTokenHash      []byte
+	ResetTokenExpires   sql.NullTime
 	MaxSites            uint32
 	SiteCreationBlocked bool
 	FailedLogins        uint32
@@ -87,6 +162,10 @@ func (q *Queries) GetUserByID(ctx context.Context, id uint64) (GetUserByIDRow, e
 		&i.Status,
 		&i.PasswordHash,
 		&i.TotpSecret,
+		&i.TotpLastStep,
+		&i.PendingTotpSecret,
+		&i.ResetTokenHash,
+		&i.ResetTokenExpires,
 		&i.MaxSites,
 		&i.SiteCreationBlocked,
 		&i.FailedLogins,
@@ -98,8 +177,34 @@ func (q *Queries) GetUserByID(ctx context.Context, id uint64) (GetUserByIDRow, e
 	return i, err
 }
 
+const getUserByResetTokenHash = `-- name: GetUserByResetTokenHash :one
+SELECT id, username, status, reset_token_expires
+FROM users
+WHERE reset_token_hash = ?
+`
+
+type GetUserByResetTokenHashRow struct {
+	ID                uint64
+	Username          string
+	Status            UsersStatus
+	ResetTokenExpires sql.NullTime
+}
+
+func (q *Queries) GetUserByResetTokenHash(ctx context.Context, resetTokenHash []byte) (GetUserByResetTokenHashRow, error) {
+	row := q.db.QueryRowContext(ctx, getUserByResetTokenHash, resetTokenHash)
+	var i GetUserByResetTokenHashRow
+	err := row.Scan(
+		&i.ID,
+		&i.Username,
+		&i.Status,
+		&i.ResetTokenExpires,
+	)
+	return i, err
+}
+
 const getUserByUsername = `-- name: GetUserByUsername :one
-SELECT id, username, status, password_hash, totp_secret, max_sites, site_creation_blocked,
+SELECT id, username, status, password_hash, totp_secret, totp_last_step, pending_totp_secret,
+       reset_token_hash, reset_token_expires, max_sites, site_creation_blocked,
        failed_logins, locked_until, last_login_at, created_at,
        CAST(EXISTS (SELECT 1 FROM admins a WHERE a.user_id = users.id) AS UNSIGNED) AS is_admin
 FROM users
@@ -112,6 +217,10 @@ type GetUserByUsernameRow struct {
 	Status              UsersStatus
 	PasswordHash        sql.NullString
 	TotpSecret          []byte
+	TotpLastStep        int64
+	PendingTotpSecret   []byte
+	ResetTokenHash      []byte
+	ResetTokenExpires   sql.NullTime
 	MaxSites            uint32
 	SiteCreationBlocked bool
 	FailedLogins        uint32
@@ -130,6 +239,10 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (GetUs
 		&i.Status,
 		&i.PasswordHash,
 		&i.TotpSecret,
+		&i.TotpLastStep,
+		&i.PendingTotpSecret,
+		&i.ResetTokenHash,
+		&i.ResetTokenExpires,
 		&i.MaxSites,
 		&i.SiteCreationBlocked,
 		&i.FailedLogins,
@@ -150,4 +263,113 @@ func (q *Queries) IsAdmin(ctx context.Context, userID uint64) (int64, error) {
 	var is_admin int64
 	err := row.Scan(&is_admin)
 	return is_admin, err
+}
+
+const recordLoginFailure = `-- name: RecordLoginFailure :exec
+UPDATE users SET failed_logins = failed_logins + 1, locked_until = ? WHERE id = ?
+`
+
+type RecordLoginFailureParams struct {
+	LockedUntil sql.NullTime
+	ID          uint64
+}
+
+func (q *Queries) RecordLoginFailure(ctx context.Context, arg RecordLoginFailureParams) error {
+	_, err := q.db.ExecContext(ctx, recordLoginFailure, arg.LockedUntil, arg.ID)
+	return err
+}
+
+const recordLoginSuccess = `-- name: RecordLoginSuccess :exec
+UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = ? WHERE id = ?
+`
+
+type RecordLoginSuccessParams struct {
+	LastLoginAt sql.NullTime
+	ID          uint64
+}
+
+func (q *Queries) RecordLoginSuccess(ctx context.Context, arg RecordLoginSuccessParams) error {
+	_, err := q.db.ExecContext(ctx, recordLoginSuccess, arg.LastLoginAt, arg.ID)
+	return err
+}
+
+const setPasswordHash = `-- name: SetPasswordHash :exec
+UPDATE users SET password_hash = ? WHERE id = ?
+`
+
+type SetPasswordHashParams struct {
+	PasswordHash sql.NullString
+	ID           uint64
+}
+
+func (q *Queries) SetPasswordHash(ctx context.Context, arg SetPasswordHashParams) error {
+	_, err := q.db.ExecContext(ctx, setPasswordHash, arg.PasswordHash, arg.ID)
+	return err
+}
+
+const setPendingTOTPSecret = `-- name: SetPendingTOTPSecret :exec
+UPDATE users SET pending_totp_secret = ? WHERE id = ?
+`
+
+type SetPendingTOTPSecretParams struct {
+	PendingTotpSecret []byte
+	ID                uint64
+}
+
+func (q *Queries) SetPendingTOTPSecret(ctx context.Context, arg SetPendingTOTPSecretParams) error {
+	_, err := q.db.ExecContext(ctx, setPendingTOTPSecret, arg.PendingTotpSecret, arg.ID)
+	return err
+}
+
+const startReset = `-- name: StartReset :execrows
+UPDATE users
+SET password_hash = NULL, totp_secret = NULL, pending_totp_secret = NULL, totp_last_step = 0,
+    reset_token_hash = ?, reset_token_expires = ?, failed_logins = 0, locked_until = NULL
+WHERE id = ? AND status <> 'setup'
+`
+
+type StartResetParams struct {
+	ResetTokenHash    []byte
+	ResetTokenExpires sql.NullTime
+	ID                uint64
+}
+
+// Clears the password and 2FA and stores the reset link's hash. The account
+// can't log in until the reset is finished.
+func (q *Queries) StartReset(ctx context.Context, arg StartResetParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, startReset, arg.ResetTokenHash, arg.ResetTokenExpires, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const useTOTPStep = `-- name: UseTOTPStep :execrows
+UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?
+`
+
+type UseTOTPStepParams struct {
+	Step int64
+	ID   uint64
+}
+
+// Replay protection in one atomic statement: of two requests with the same
+// code, only the first changes a row.
+func (q *Queries) UseTOTPStep(ctx context.Context, arg UseTOTPStepParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, useTOTPStep, arg.Step, arg.ID, arg.Step)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const usernameExists = `-- name: UsernameExists :one
+SELECT CAST(EXISTS (SELECT 1 FROM users WHERE username = ?) AS UNSIGNED) AS taken
+`
+
+func (q *Queries) UsernameExists(ctx context.Context, username string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, usernameExists, username)
+	var taken int64
+	err := row.Scan(&taken)
+	return taken, err
 }

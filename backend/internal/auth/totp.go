@@ -97,3 +97,10 @@ func totpCode(secret []byte, step int64) string {
 	var value uint32 = binary.BigEndian.Uint32(sum[offset:offset+4]) & 0x7fffffff
 	return fmt.Sprintf("%0*d", totpDigits, value%totpModulo)
 }
+
+// GenerateTOTP returns the current code for a secret, as an authenticator
+// app shows it. AutoHoster itself only verifies codes; this is for tests and
+// tools.
+func GenerateTOTP(secret []byte, now time.Time) string {
+	return totpCode(secret, now.Unix()/int64(totpPeriod/time.Second))
+}

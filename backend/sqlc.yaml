@@ -42,3 +42,8 @@ sql:
           - db_type: blob
             nullable: true
             go_type: { type: "[]byte" }
+          # Nullable JSON (audit details): json.RawMessage can't hold NULL,
+          # []byte can (nil).
+          - db_type: json
+            nullable: true
+            go_type: { type: "[]byte" }

@@ -1,0 +1,92 @@
+package components
+
+// Register is the sign-up page of an invite link.
+templ Register(page Page, form RegisterForm) {
+	@layout(page) {
+		<div class="panel auth-panel">
+			<h1 class="page-title">Create your AutoHoster account</h1>
+			<p class="muted">
+				if form.Label != "" {
+					Invite “{ form.Label }”,
+				}
+				valid until { FormatTime(form.ExpiresAt) }.
+			</p>
+			<form class="form" method="post" action="/register">
+				@csrfField(page)
+				<input type="hidden" name="invite" value={ form.Invite }/>
+				<label class="field">
+					<span class="field-label">Username</span>
+					<input
+						class="field-input"
+						type="text"
+						name="username"
+						value={ form.Username }
+						autocomplete="username"
+						autocapitalize="none"
+						spellcheck="false"
+						required
+						autofocus
+						hx-post="/register/check/username"
+						hx-trigger="input changed delay:400ms"
+						hx-target="#usernameStatus"
+						hx-include="[name='invite']"
+					/>
+					<span class="field-hint">3–32 characters: a–z, 0–9, _ and -</span>
+					<span id="usernameStatus" aria-live="polite"></span>
+				</label>
+				@fieldError(form.Errors, "username")
+				<label class="field">
+					<span class="field-label">Password</span>
+					<input class="field-input" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required/>
+					<span class="field-hint">12–128 characters. A few random words make a good password.</span>
+				</label>
+				@fieldError(form.Errors, "password")
+				<label class="field">
+					<span class="field-label">Repeat password</span>
+					<input class="field-input" type="password" name="passwordRepeat" autocomplete="new-password" required/>
+				</label>
+				@fieldError(form.Errors, "passwordRepeat")
+				<div class="form-actions">
+					<button class="button" type="submit">Continue</button>
+				</div>
+			</form>
+			<p class="muted">Next you set up two-factor authentication. No e-mail address is needed.</p>
+		</div>
+	}
+}
+
+// UsernameStatus is the live username check's answer.
+templ UsernameStatus(problem string) {
+	if problem == "" {
+		<span class="field-ok">✔ available</span>
+	} else {
+		<span class="field-error">{ Sentence(problem) }</span>
+	}
+}
+
+// ResetPassword sets a new password from a reset link.
+templ ResetPassword(page Page, form ResetForm) {
+	@layout(page) {
+		<div class="panel auth-panel">
+			<h1 class="page-title">Reset your account</h1>
+			<p class="muted">Account <span class="mono">{ form.Username }</span>. Choose a new password, then set up two-factor authentication again.</p>
+			<form class="form" method="post" action="/reset">
+				@csrfField(page)
+				<input type="hidden" name="token" value={ form.Token }/>
+				<label class="field">
+					<span class="field-label">New password</span>
+					<input class="field-input" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required autofocus/>
+				</label>
+				@fieldError(form.Errors, "password")
+				<label class="field">
+					<span class="field-label">Repeat password</span>
+					<input class="field-input" type="password" name="passwordRepeat" autocomplete="new-password" required/>
+				</label>
+				@fieldError(form.Errors, "passwordRepeat")
+				<div class="form-actions">
+					<button class="button" type="submit">Continue</button>
+				</div>
+			</form>
+		</div>
+	}
+}

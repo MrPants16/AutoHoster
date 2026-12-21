@@ -1,0 +1,121 @@
+package components
+
+// Login is the login page (step 1: username and password).
+templ Login(page Page, form LoginForm) {
+	@layout(page) {
+		<div class="panel auth-panel">
+			<h1 class="page-title">Log in</h1>
+			@formError(form.Error)
+			<form class="form" method="post" action="/login">
+				@csrfField(page)
+				<label class="field">
+					<span class="field-label">Username</span>
+					<input class="field-input" type="text" name="username" value={ form.Username } autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus/>
+				</label>
+				<label class="field">
+					<span class="field-label">Password</span>
+					<input class="field-input" type="password" name="password" autocomplete="current-password" required/>
+				</label>
+				<div class="form-actions">
+					<button class="button" type="submit">Continue</button>
+				</div>
+			</form>
+		</div>
+	}
+}
+
+// LoginCode is login step 2: the 2FA code.
+templ LoginCode(page Page, form CodeForm) {
+	@layout(page) {
+		<div class="panel auth-panel">
+			<h1 class="page-title">Two-factor code</h1>
+			<p class="muted">Enter the 6-digit code from your authenticator app.</p>
+			@formError(form.Error)
+			<form class="form" method="post" action="/login/2fa">
+				@csrfField(page)
+				@codeField()
+				<div class="form-actions">
+					<button class="button" type="submit">Log in</button>
+					<a href="/login">Start over</a>
+				</div>
+			</form>
+		</div>
+	}
+}
+
+// codeField is the 6-digit code input.
+templ codeField() {
+	<label class="field">
+		<span class="field-label">Code</span>
+		<input class="field-input field-code" type="text" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required autofocus/>
+	</label>
+}
+
+// Reauth asks for the password or a code before a sensitive action.
+templ Reauth(page Page, form ReauthForm) {
+	@layout(page) {
+		<div class="panel auth-panel">
+			<h1 class="page-title">Confirm it's you</h1>
+			<p class="muted">This action needs your password or a 2FA code. The confirmation lasts 5 minutes.</p>
+			@formError(form.Error)
+			<form class="form" method="post" action="/reauth">
+				@csrfField(page)
+				<input type="hidden" name="next" value={ form.Next }/>
+				<label class="field">
+					<span class="field-label">Password</span>
+					<input class="field-input" type="password" name="password" autocomplete="current-password"/>
+				</label>
+				<p class="muted">or</p>
+				<label class="field">
+					<span class="field-label">2FA code</span>
+					<input class="field-input field-code" type="text" name="code" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code"/>
+				</label>
+				<div class="form-actions">
+					<button class="button" type="submit">Confirm</button>
+					<a href={ templ.SafeURL(form.Next) }>Cancel</a>
+				</div>
+			</form>
+		</div>
+	}
+}
+
+// Enroll is a 2FA setup page: QR code, secret as text and the first code.
+templ Enroll(page Page, form Enrollment) {
+	@layout(page) {
+		<div class="panel auth-panel">
+			<h1 class="page-title">{ form.Heading }</h1>
+			<p class="muted">{ form.Intro }</p>
+			<ol class="steps">
+				<li>Scan this QR code with an authenticator app (for example Aegis, 2FAS or a password manager).</li>
+				<li>Enter the 6-digit code the app shows.</li>
+			</ol>
+			<div class="qr-wrap">
+				@form.QRCode
+			</div>
+			<p class="muted">Can't scan it? Enter this key by hand (account <span class="mono">{ form.Username }</span>, time-based):</p>
+			<p class="secret-text mono">{ form.SecretText }</p>
+			@formError(form.Error)
+			<form class="form" method="post" action={ templ.SafeURL(form.Action) }>
+				@csrfField(page)
+				@codeField()
+				<div class="form-actions">
+					<button class="button" type="submit">Confirm</button>
+					if form.CancelURL != "" {
+						<a href={ templ.SafeURL(form.CancelURL) }>Cancel</a>
+					}
+				</div>
+			</form>
+		</div>
+	}
+}
+
+// Message is a simple page with a heading and one paragraph (invite-only,
+// invalid link, …).
+templ Message(page Page, heading string, text string) {
+	@layout(page) {
+		<div class="panel auth-panel">
+			<h1 class="page-title">{ heading }</h1>
+			<p>{ text }</p>
+		</div>
+	}
+}

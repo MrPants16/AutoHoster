@@ -5,7 +5,21 @@ package components
 
 import (
 	"encoding/json"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/a-h/templ"
 )
+
+// User is the logged-in account shown in the top bar.
+type User struct {
+	Username string
+	IsAdmin  bool
+}
 
 // Page holds what every full page needs.
 type Page struct {
@@ -14,6 +28,8 @@ type Page struct {
 	// CSRFToken is sent by htmx with every request (X-CSRF-Token header) and
 	// put into forms as the csrfToken field.
 	CSRFToken string
+	// User is nil when nobody is logged in.
+	User *User
 }
 
 // csrfHeaders is the hx-headers value that makes htmx send the CSRF token.
@@ -27,7 +43,127 @@ func csrfHeaders(token string) string {
 	return string(encoded)
 }
 
+// FormatTime shows a time as "2026-12-21 14:02 UTC".
+func FormatTime(value time.Time) string {
+	return value.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// Sentence turns an error text ("the password is too short") into a
+// sentence ("The password is too short.").
+func Sentence(text string) string {
+	if text == "" {
+		return ""
+	}
+	var first rune
+	var size int
+	first, size = utf8.DecodeRuneInString(text)
+	var result string = string(unicode.ToUpper(first)) + text[size:]
+	if !strings.HasSuffix(result, ".") && !strings.HasSuffix(result, "?") && !strings.HasSuffix(result, "!") {
+		result += "."
+	}
+	return result
+}
+
 // siteColumns are the site list's columns (PLANNING.md §4.1).
 var siteColumns []string = []string{
 	"Name", "Status", "Port", "Last update", "Commit", "CPU", "Memory", "Net rx/tx (Gbps)", "Uptime",
+}
+
+// LoginForm is the login page.
+type LoginForm struct {
+	Username string
+	Error    string
+}
+
+// CodeForm asks for a 2FA code (login step 2).
+type CodeForm struct {
+	Error string
+}
+
+// RegisterForm is the sign-up page.
+type RegisterForm struct {
+	Invite    string
+	Label     string
+	ExpiresAt time.Time
+	Username  string
+	Errors    map[string]string
+}
+
+// Enrollment is a 2FA setup page (sign-up, reset, new 2FA device).
+type Enrollment struct {
+	Heading    string
+	Intro      string
+	Action     string
+	QRCode     templ.Component
+	SecretText string
+	Username   string
+	Error      string
+	// CancelURL, if set, shows a "Cancel" link.
+	CancelURL string
+}
+
+// ResetForm sets a new password from a reset link.
+type ResetForm struct {
+	Token    string
+	Username string
+	Errors   map[string]string
+}
+
+// ReauthForm asks for the password or a code before a sensitive action.
+type ReauthForm struct {
+	Next  string
+	Error string
+}
+
+// SessionRow is one session on the account page.
+type SessionRow struct {
+	PublicID   string
+	IP         string
+	UserAgent  string
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+	Current    bool
+}
+
+// AccountView is the "My account" page.
+type AccountView struct {
+	Username            string
+	Role                string
+	MaxSites            uint32
+	SiteCreationBlocked bool
+	CreatedAt           time.Time
+	LastLoginAt         *time.Time
+	Sessions            []SessionRow
+	PasswordErrors      map[string]string
+	// Notice is a success message shown at the top.
+	Notice string
+}
+
+// AuditRow is one audit log line.
+type AuditRow struct {
+	CreatedAt time.Time
+	Username  string
+	Action    string
+	IP        string
+	Detail    string
+}
+
+// AuditView is the audit log page.
+type AuditView struct {
+	Rows     []AuditRow
+	Page     int
+	HasMore  bool
+	Action   string
+	Actions  []string
+	ShowUser bool
+}
+
+// auditPageURL links to one page of the audit log.
+func auditPageURL(page int, action string) string {
+	var query url.Values = url.Values{}
+	query.Set("page", strconv.Itoa(page))
+	if action != "" {
+		query.Set("action", action)
+	}
+	return "/audit?" + query.Encode()
 }

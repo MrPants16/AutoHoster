@@ -38,6 +38,20 @@
   --colorStatusUnknownBg: #eff2f5;
   --colorDanger: #d1242f;
   --colorDangerBg: #ffebe9;
+  --colorSuccess: #1a7f37;
+  --colorNoticeBg: #dafbe1;
+  --colorNoticeBorder: #4ac26b;
+  --colorInputBg: #ffffff;
+  --colorBadgeBg: #8250df;
+  --colorBadgeText: #ffffff;
+  --colorButtonSecondaryBg: #f6f8fa;
+  --colorButtonSecondaryBgHover: #eef1f4;
+  --colorButtonSecondaryText: #1f2328;
+  --colorTopBarLinkMuted: #c9d1d9;
+  /* QR codes stay dark-on-light in both themes: many scanners can't read
+     inverted codes. */
+  --colorQrBg: #ffffff;
+  --colorQrFg: #000000;
 
   /* borders */
   --borderWidth: 1px;
@@ -47,6 +61,7 @@
   --borderStrong: var(--borderWidth) var(--borderStyle) var(--colorBorderStrong);
   --borderTable: var(--borderDefault);
   --borderDanger: var(--borderWidth) var(--borderStyle) var(--colorDanger);
+  --borderNotice: var(--borderWidth) var(--borderStyle) var(--colorNoticeBorder);
   --outlineFocus: var(--borderWidthFocus) var(--borderStyle) var(--colorFocus);
   --outlineOffset: 2px;
   --radiusSmall: 4px;
@@ -78,13 +93,23 @@
   --pageMaxWidth: 1400px;
   --topBarHeight: 44px;
   --panelMaxWidth: 560px;
+  --authPanelMaxWidth: 420px;
+  --panelGridMin: 320px;
+  --panelGridColumns: repeat(auto-fit, minmax(var(--panelGridMin), 1fr));
+  --qrSize: 220px;
+  --codeInputWidth: 10ch;
+  --cellTruncateMaxWidth: 360px;
 
   /* tables */
   --tableRowHeight: 28px;
   --tableCellPadding: var(--spaceS) var(--spaceM);
 
-  /* buttons */
+  /* buttons and forms */
   --buttonPadding: var(--spaceS) var(--spaceL);
+  --inputPadding: var(--spaceS) var(--spaceM);
+  --badgePadding: 0 var(--spaceS);
+  --letterSpacingCode: 0.2em;
+  --listIndent: var(--spaceXl);
 
   /* status pills */
   --pillPadding: var(--spaceXs) var(--spaceM);
@@ -128,5 +153,17 @@
     --colorStatusUnknownBg: #1f2630;
     --colorDanger: #f85149;
     --colorDangerBg: #2d1214;
+    --colorSuccess: #3fb950;
+    --colorNoticeBg: #12261e;
+    --colorNoticeBorder: #238636;
+    --colorInputBg: #0d1117;
+    --colorBadgeBg: #8957e5;
+    --colorBadgeText: #ffffff;
+    --colorButtonSecondaryBg: #212830;
+    --colorButtonSecondaryBgHover: #262c36;
+    --colorButtonSecondaryText: #f0f6fc;
+    --colorTopBarLinkMuted: #9198a1;
+    --colorQrBg: #ffffff;
+    --colorQrFg: #000000;
   }
 }
