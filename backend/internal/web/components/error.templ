@@ -1,0 +1,21 @@
+package components
+
+import "strconv"
+
+// ErrorPage is the generic error page. It never shows details (no stack
+// traces, no error text), only the status code and a short message.
+templ ErrorPage(page Page, status int, message string) {
+	@layout(page) {
+		<div class="panel error-panel">
+			<p class="error-code">{ strconv.Itoa(status) }</p>
+			<p class="error-message">{ message }</p>
+			<a href="/">Back to the dashboard</a>
+		</div>
+	}
+}
+
+// ErrorFragment is the error answer to an htmx request: only the message,
+// for swapping into the page.
+templ ErrorFragment(message string) {
+	<p class="error-text" role="alert">{ message }</p>
+}

@@ -138,18 +138,25 @@ so no script mistakes them for success.
 
 **Done when:** unit tests cover all helpers, including wrong-key and tampered-data cases.
 
-### Step 4 — Web foundation
+### Step 4 — Web foundation ✔
 **Goal:** a styled, hardened empty dashboard. (§4.0, §9.3)
 
-- [ ] chi router, two listeners (dashboard + webhook port, webhook returns 404 for now)
-- [ ] Middleware: security headers + strict CSP, body size limits, timeouts, panic
-      recovery, request logging, rate limiter, CSRF token + `Origin` check
-- [ ] templ setup, base layout (top bar), generic error pages
-- [ ] Static files embedded with content-hashed names; vendored `htmx.min.js`, `htmx-sse.js`
-- [ ] HTMX config for CSP (`allowEval: false`, `includeIndicatorStyles: false`, …)
-- [ ] `tokens.css` + `app.css` (every value a CSS variable) + the CSS lint test
-- [ ] Trusted-proxy handling for client IPs
-- [ ] `GET /healthz`
+- [x] chi router, two listeners (dashboard + webhook port, webhook returns 404 for now),
+      graceful shutdown. `serve` connects to MySQL first and refuses to start until
+      `autohoster migrate` has run
+- [x] Middleware: security headers + strict CSP, body size limits (64 KiB), timeouts,
+      panic recovery (stack trace to the log only), request logging (path without the
+      query string, which can hold tokens), rate limiter (per IP, IPv6 per /64),
+      CSRF token + `Origin` + `Sec-Fetch-Site` check
+- [x] templ setup, base layout (top bar), generic error pages (htmx requests get a fragment)
+- [x] Static files embedded with content-hashed names; vendored `htmx.min.js` 2.0.11 and
+      `htmx-sse.js` 2.2.4 (from npm, checked against npm's SHA-512, 0BSD)
+- [x] HTMX config for CSP (`allowEval: false`, `includeIndicatorStyles: false`, …) and
+      `historyCacheSize: 0`, so htmx doesn't copy pages into the browser's localStorage
+- [x] `tokens.css` + `app.css` (every value a CSS variable) + the CSS lint test, which also
+      refuses `@import`, `url()` and `@font-face` (nothing is loaded from elsewhere)
+- [x] Trusted-proxy handling for client IPs (`X-Forwarded-For` read right to left)
+- [x] `GET /healthz` (this machine only, not through a proxy): `ok`, `db` or `nas`
 
 **Done when:** the empty layout renders, header/CSP/CSRF tests pass and the CSS lint test passes.
 

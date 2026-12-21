@@ -1,0 +1,132 @@
+/*
+ * AutoHoster design tokens.
+ *
+ * This is the ONLY file that may contain literal values (PLANNING.md §4.0).
+ * app.css uses nothing but var(--…). Every colour is overridden in the dark
+ * theme block below. css_test.go enforces all of this.
+ *
+ * Breakpoints can't be variables (CSS doesn't allow var() in @media), so they
+ * are listed here as comments and written as literals in @media lines only:
+ *   narrow: max-width 720px
+ */
+
+:root {
+  /* colours */
+  --colorBg: #ffffff;
+  --colorSurface: #f6f8fa;
+  --colorSurfaceHover: #eef1f4;
+  --colorText: #1f2328;
+  --colorTextMuted: #59636e;
+  --colorBorder: #d1d9e0;
+  --colorBorderStrong: #afb8c1;
+  --colorLink: #0969da;
+  --colorFocus: #0969da;
+  --colorTopBarBg: #24292f;
+  --colorTopBarText: #f6f8fa;
+  --colorButtonBg: #1f883d;
+  --colorButtonBgHover: #1a7f37;
+  --colorButtonText: #ffffff;
+  --colorStatusUp: #1a7f37;
+  --colorStatusDown: #d1242f;
+  --colorStatusDeploying: #9a6700;
+  --colorStatusStopped: #59636e;
+  --colorStatusUnknown: #59636e;
+  --colorStatusUpBg: #dafbe1;
+  --colorStatusDownBg: #ffebe9;
+  --colorStatusDeployingBg: #fff8c5;
+  --colorStatusStoppedBg: #eff2f5;
+  --colorStatusUnknownBg: #eff2f5;
+  --colorDanger: #d1242f;
+  --colorDangerBg: #ffebe9;
+
+  /* borders */
+  --borderWidth: 1px;
+  --borderWidthFocus: 2px;
+  --borderStyle: solid;
+  --borderDefault: var(--borderWidth) var(--borderStyle) var(--colorBorder);
+  --borderStrong: var(--borderWidth) var(--borderStyle) var(--colorBorderStrong);
+  --borderTable: var(--borderDefault);
+  --borderDanger: var(--borderWidth) var(--borderStyle) var(--colorDanger);
+  --outlineFocus: var(--borderWidthFocus) var(--borderStyle) var(--colorFocus);
+  --outlineOffset: 2px;
+  --radiusSmall: 4px;
+  --radiusMedium: 6px;
+  --radiusPill: 999px;
+
+  /* spacing */
+  --spaceXs: 2px;
+  --spaceS: 4px;
+  --spaceM: 8px;
+  --spaceL: 16px;
+  --spaceXl: 24px;
+  --spaceXxl: 48px;
+
+  /* type (system fonts only, nothing is loaded from outside) */
+  --fontSans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --fontMono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --fontSizeBase: 13px;
+  --fontSizeSmall: 12px;
+  --fontSizeTitle: 16px;
+  --fontSizeHeading: 20px;
+  --fontSizeHuge: 32px;
+  --fontWeightNormal: 400;
+  --fontWeightBold: 600;
+  --lineHeightBase: 1.4;
+  --lineHeightTight: 1.2;
+
+  /* layout */
+  --pageMaxWidth: 1400px;
+  --topBarHeight: 44px;
+  --panelMaxWidth: 560px;
+
+  /* tables */
+  --tableRowHeight: 28px;
+  --tableCellPadding: var(--spaceS) var(--spaceM);
+
+  /* buttons */
+  --buttonPadding: var(--spaceS) var(--spaceL);
+
+  /* status pills */
+  --pillPadding: var(--spaceXs) var(--spaceM);
+  --pillDotSize: 8px;
+
+  /* misc */
+  --shadowPanel: 0 1px 2px rgb(0 0 0 / 0.06);
+  --transitionFast: 120ms ease-out;
+  --opacityHidden: 0;
+  --opacityVisible: 1;
+  --opacityDisabled: 0.5;
+  --zIndexTopBar: 10;
+  --zIndexToast: 100;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --colorBg: #0d1117;
+    --colorSurface: #151b23;
+    --colorSurfaceHover: #1f2630;
+    --colorText: #f0f6fc;
+    --colorTextMuted: #9198a1;
+    --colorBorder: #3d444d;
+    --colorBorderStrong: #545d68;
+    --colorLink: #4493f8;
+    --colorFocus: #4493f8;
+    --colorTopBarBg: #010409;
+    --colorTopBarText: #f0f6fc;
+    --colorButtonBg: #238636;
+    --colorButtonBgHover: #2ea043;
+    --colorButtonText: #ffffff;
+    --colorStatusUp: #3fb950;
+    --colorStatusDown: #f85149;
+    --colorStatusDeploying: #d29922;
+    --colorStatusStopped: #9198a1;
+    --colorStatusUnknown: #9198a1;
+    --colorStatusUpBg: #12261e;
+    --colorStatusDownBg: #2d1214;
+    --colorStatusDeployingBg: #272115;
+    --colorStatusStoppedBg: #1f2630;
+    --colorStatusUnknownBg: #1f2630;
+    --colorDanger: #f85149;
+    --colorDangerBg: #2d1214;
+  }
+}

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // runResult holds what one Run call printed and returned.
@@ -109,30 +108,18 @@ func TestConfigErrorExitCode(t *testing.T) {
 	}
 }
 
-func TestServeStopsOnSignal(t *testing.T) {
-	var ctx context.Context
-	var cancel context.CancelFunc
-	ctx, cancel = context.WithCancel(context.Background())
-	var done chan runResult = make(chan runResult, 1)
-	var environ []string = validEnviron(t)
-	go func() {
-		done <- runCLI(ctx, environ, "--env-file", noEnvFile, "serve")
-	}()
-	time.Sleep(50 * time.Millisecond)
-	cancel()
-	select {
-	case result := <-done:
-		if result.code != exitOK {
-			t.Errorf("code %d, stderr %q", result.code, result.stderr)
-		}
-		if strings.Contains(result.stderr, "runtime-password-123456") {
-			t.Error("summary leaks the database password")
-		}
-		if !strings.Contains(result.stderr, "AUTOHOSTER_SITES_ROOT=") {
-			t.Errorf("summary missing: %q", result.stderr)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("serve did not stop")
+func TestServeFailsWithoutDatabase(t *testing.T) {
+	// Port 1 is closed, so the connection is refused at once.
+	var environ []string = append(validEnviron(t), "AUTOHOSTER_DB_PORT=1", "AUTOHOSTER_DB_TLS=off")
+	var result runResult = runCLI(context.Background(), environ, "--env-file", noEnvFile, "serve")
+	if result.code != exitError || !strings.Contains(result.stderr, "connect to MySQL") {
+		t.Errorf("code %d, stderr %q", result.code, result.stderr)
+	}
+	if strings.Contains(result.stderr, "runtime-password-123456") {
+		t.Error("output leaks the database password")
+	}
+	if !strings.Contains(result.stderr, "AUTOHOSTER_SITES_ROOT=") {
+		t.Errorf("settings summary missing: %q", result.stderr)
 	}
 }
 
@@ -174,7 +161,7 @@ func TestEnvFileIsRead(t *testing.T) {
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
-	var result runResult = runCLI(ctx, nil, "--env-file", envFile, "serve")
+	var result runResult = runCLI(ctx, nil, "--env-file", envFile, "executor")
 	if result.code != exitOK {
 		t.Fatalf("code %d, stderr %q", result.code, result.stderr)
 	}

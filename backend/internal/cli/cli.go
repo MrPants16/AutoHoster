@@ -17,6 +17,8 @@ import (
 
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/db"
+	"github.com/mrpants16/autohoster/backend/internal/secrets"
+	"github.com/mrpants16/autohoster/backend/internal/server"
 )
 
 // version is set at build time with -ldflags "-X …/internal/cli.version=…".
@@ -199,24 +201,65 @@ func newLogger(output io.Writer, level slog.Level, format config.LogFormat) *slo
 	return slog.New(slog.NewTextHandler(output, options))
 }
 
-// runServe starts the dashboard. Until ROADMAP Step 4 it only checks the
-// settings and waits for a stop signal.
+// runServe runs the dashboard until a stop signal arrives.
 func (a *app) runServe(ctx context.Context, args []string) int {
 	if !a.parseNoFlags("serve", args) {
 		return exitUsage
 	}
+	var settings config.Config
 	var logger *slog.Logger
 	var code int
 	var ok bool
-	_, logger, code, ok = a.loadConfig(config.CommandServe)
+	settings, logger, code, ok = a.loadConfig(config.CommandServe)
 	if !ok {
 		return code
 	}
-	logger.Info("the dashboard is not built yet (ROADMAP Step 4); waiting for a stop signal")
-	<-ctx.Done()
+
+	var database *sql.DB
+	var err error
+	database, err = db.Open(ctx, settings.Database, db.AccountRuntime)
+	if err == nil {
+		defer func() { _ = database.Close() }()
+		err = db.CheckSchemaVersion(ctx, database)
+	}
+	if err != nil {
+		logger.Error("connect to MySQL", slog.Any("error", err))
+		if db.NeedsMigrate(err) {
+			logger.Error("the database is not set up or not up to date; run: autohoster migrate")
+		}
+		return exitError
+	}
+
+	var csrfKey []byte
+	csrfKey, err = secrets.DeriveKey(settings.MasterKey.Reveal(), csrfKeyPurpose)
+	if err != nil {
+		logger.Error("derive keys", slog.Any("error", err))
+		return exitConfig
+	}
+	var dashboard *server.Server
+	dashboard, err = server.New(server.Options{
+		BaseURL:        settings.BaseURL,
+		TrustedProxies: settings.TrustedProxies,
+		CSRFKey:        csrfKey,
+		DB:             database,
+		SitesRoot:      settings.SitesRoot,
+		Logger:         logger,
+	})
+	if err != nil {
+		logger.Error("start dashboard", slog.Any("error", err))
+		return exitError
+	}
+	err = dashboard.Run(ctx, settings.ListenAddr, settings.WebhookListenAddr)
+	if err != nil {
+		logger.Error("dashboard stopped", slog.Any("error", err))
+		return exitError
+	}
 	logger.Info("stopped")
 	return exitOK
 }
+
+// csrfKeyPurpose names the key for CSRF tokens derived from the master key.
+const csrfKeyPurpose string = "autohoster csrf v1"
 
 // runExecutor starts the job executor. Until ROADMAP Step 9 it only checks
 // the settings and waits for a stop signal.

@@ -44,14 +44,17 @@ test-integration: ## Run integration tests (starts a throwaway MySQL with Docker
 	cd $(BACKEND) && go test -race -count=1 -tags integration ./test/integration/...
 
 .PHONY: generate
-generate: $(SQLC) ## Generate Go code from the SQL queries (sqlc); templ arrives in Step 4
+generate: $(SQLC) $(TEMPL) ## Generate Go code from the SQL queries (sqlc) and the .templ files (templ)
 	cd $(BACKEND) && $(SQLC) generate
+	cd $(BACKEND) && $(TEMPL) generate -path internal/web/components
+
+GENERATED := $(BACKEND)/internal/db/store $(BACKEND)/internal/web/components
 
 .PHONY: generate-check
 generate-check: generate ## Fail if the generated code differs from what is committed
-	@test -z "$$(git status --porcelain -- $(BACKEND)/internal/db/store)" || \
-		{ echo "Generated code is out of date: run make generate and commit internal/db/store"; \
-		  git status --short -- $(BACKEND)/internal/db/store; exit 1; }
+	@test -z "$$(git status --porcelain -- $(GENERATED))" || \
+		{ echo "Generated code is out of date: run make generate and commit the result"; \
+		  git status --short -- $(GENERATED); exit 1; }
 
 .PHONY: lint
 lint: $(GOLANGCI_LINT) ## Run golangci-lint (includes gosec)
@@ -69,7 +72,7 @@ vuln: $(GOVULNCHECK) ## Check dependencies and Go itself for known vulnerabiliti
 check: lint test vuln build ## Everything CI runs
 
 .PHONY: tools
-tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(SQLC) ## Install the pinned tools into bin/tools
+tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(SQLC) $(TEMPL) ## Install the pinned tools into bin/tools
 
 .PHONY: dev-db-up
 dev-db-up: ## Start the local dev MySQL (reads .env)

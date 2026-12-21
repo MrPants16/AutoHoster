@@ -1,0 +1,32 @@
+package components
+
+import "github.com/mrpants16/autohoster/backend/internal/web"
+
+// layout is the frame of every page: head, top bar and main area. It has no
+// inline scripts or styles (the CSP forbids them).
+templ layout(page Page) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<meta name="referrer" content="no-referrer"/>
+			<meta name="color-scheme" content="light dark"/>
+			<meta name="robots" content="noindex, nofollow"/>
+			<meta name="htmx-config" content={ web.HtmxConfig }/>
+			<title>{ page.Title } · AutoHoster</title>
+			<link rel="stylesheet" href={ web.AssetPath("tokens.css") }/>
+			<link rel="stylesheet" href={ web.AssetPath("app.css") }/>
+			<script src={ web.AssetPath("htmx.min.js") } defer></script>
+		</head>
+		<body hx-headers={ csrfHeaders(page.CSRFToken) }>
+			<header class="top-bar">
+				<a class="top-bar-brand" href="/">AutoHoster</a>
+				<span class="top-bar-spacer"></span>
+			</header>
+			<main class="page">
+				{ children... }
+			</main>
+		</body>
+	</html>
+}

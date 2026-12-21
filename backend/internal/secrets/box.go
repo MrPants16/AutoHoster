@@ -43,16 +43,32 @@ type Box struct {
 	aead cipher.AEAD
 }
 
-// NewBox derives the AES-256 key from a 32-byte master key.
-func NewBox(masterKey []byte) (*Box, error) {
+// DeriveKey derives a 32-byte key for one purpose (e.g. "autohoster csrf
+// v1") from the master key with HKDF-SHA256. Different purposes give
+// unrelated keys, so no key is ever used for two jobs.
+func DeriveKey(masterKey []byte, purpose string) ([]byte, error) {
 	if len(masterKey) != masterKeyLength {
 		return nil, fmt.Errorf("secrets: master key must be %d bytes, got %d", masterKeyLength, len(masterKey))
 	}
+	if purpose == "" {
+		return nil, errors.New("secrets: key purpose must not be empty")
+	}
 	var key []byte
 	var err error
-	key, err = hkdf.Key(sha256.New, masterKey, nil, keyInfo, masterKeyLength)
+	key, err = hkdf.Key(sha256.New, masterKey, nil, purpose, masterKeyLength)
 	if err != nil {
 		return nil, fmt.Errorf("secrets: derive key: %w", err)
+	}
+	return key, nil
+}
+
+// NewBox derives the AES-256 key from a 32-byte master key.
+func NewBox(masterKey []byte) (*Box, error) {
+	var key []byte
+	var err error
+	key, err = DeriveKey(masterKey, keyInfo)
+	if err != nil {
+		return nil, err
 	}
 	var block cipher.Block
 	block, err = aes.NewCipher(key)

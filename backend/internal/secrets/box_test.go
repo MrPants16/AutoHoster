@@ -158,3 +158,34 @@ func TestErrorDoesNotLeakDetails(t *testing.T) {
 		t.Errorf("got %v, want exactly ErrDecrypt", err)
 	}
 }
+
+func TestDeriveKey(t *testing.T) {
+	var master []byte = bytes.Repeat([]byte{7}, 32)
+	var first []byte
+	var second []byte
+	var again []byte
+	var err error
+	first, err = DeriveKey(master, "purpose one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err = DeriveKey(master, "purpose two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err = DeriveKey(master, "purpose one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 32 || bytes.Equal(first, second) || !bytes.Equal(first, again) {
+		t.Error("keys must be 32 bytes, stable per purpose and different between purposes")
+	}
+	_, err = DeriveKey(master, "")
+	if err == nil {
+		t.Error("empty purpose accepted")
+	}
+	_, err = DeriveKey(master[:16], "purpose one")
+	if err == nil {
+		t.Error("short master key accepted")
+	}
+}

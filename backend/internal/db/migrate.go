@@ -23,6 +23,22 @@ var migrationFiles embed.FS
 // mysqlErrNoSuchTable is "Table doesn't exist".
 const mysqlErrNoSuchTable uint16 = 1146
 
+// mysqlErrDBAccessDenied is "Access denied for user … to database …": the
+// account exists but has no privileges on the database yet.
+const mysqlErrDBAccessDenied uint16 = 1044
+
+// NeedsMigrate reports whether err means the runtime account can't use the
+// database yet because `autohoster migrate` hasn't run: the tables are
+// missing (ErrSchemaOutdated) or the account has no grants yet (migrate
+// gives them after creating the tables).
+func NeedsMigrate(err error) bool {
+	if errors.Is(err, ErrSchemaOutdated) {
+		return true
+	}
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == mysqlErrDBAccessDenied
+}
+
 // ErrSchemaOutdated means the database needs `autohoster migrate`.
 var ErrSchemaOutdated error = errors.New("the database schema is not up to date; run: autohoster migrate")
 

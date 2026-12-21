@@ -152,7 +152,13 @@ make dev-db-up                           # local MySQL on 127.0.0.1 (dev only)
 make dev-db-accounts                     # database + AutoHoster's two MySQL accounts
 ./bin/autohoster migrate                 # create the tables
 make test-integration                    # database tests against a throwaway MySQL (Docker)
-./bin/autohoster serve                   # checks .env and prints the settings summary
+./bin/autohoster serve                   # the dashboard on AUTOHOSTER_LISTEN_ADDR
 ```
+
+For a local dashboard set `AUTOHOSTER_BASE_URL=http://localhost:8080` and open exactly that
+address (buttons and forms only work from the origin in `AUTOHOSTER_BASE_URL`).
+`GET /healthz` on the same machine answers `ok` once MySQL is reachable and the sites
+root contains the marker file `.autohoster-root`. After changing a `.templ` file or a
+query, run `make generate` and commit the generated code.
 
 Run `make help` for every target and `./bin/autohoster help` for the commands.

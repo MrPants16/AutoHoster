@@ -1,0 +1,326 @@
+// Package server is the dashboard's HTTP server: router, middleware and
+// handlers. It never talks to Docker; buttons only queue jobs (later steps).
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/a-h/templ"
+	"github.com/go-chi/chi/v5"
+
+	"github.com/mrpants16/autohoster/backend/internal/ratelimit"
+	"github.com/mrpants16/autohoster/backend/internal/web"
+	"github.com/mrpants16/autohoster/backend/internal/web/components"
+)
+
+// HTTP server limits.
+const (
+	readHeaderTimeout time.Duration = 5 * time.Second
+	readTimeout       time.Duration = 30 * time.Second
+	writeTimeout      time.Duration = 60 * time.Second
+	idleTimeout       time.Duration = 120 * time.Second
+	maxHeaderBytes    int           = 16 << 10
+	shutdownTimeout   time.Duration = 10 * time.Second
+	// handlerTimeout is the deadline of a request's context.
+	handlerTimeout time.Duration = 30 * time.Second
+	// defaultBodyLimit applies to every request unless a route raises it
+	// (uploads and webhooks have their own limits, ROUTES.md §0).
+	defaultBodyLimit int64 = 64 << 10
+)
+
+// Rate limit per client IP (IPv6: per /64) for all dashboard requests.
+// Login, sign-up and invite checks get their own, stricter limits (Step 5).
+var dashboardRateLimit ratelimit.Settings = ratelimit.Settings{
+	PerSecond: 10,
+	Burst:     60,
+	IdleAfter: 10 * time.Minute,
+	MaxKeys:   100_000,
+}
+
+// Pinger checks the database connection (*sql.DB is one).
+type Pinger interface {
+	PingContext(ctx context.Context) error
+}
+
+// Options configures the server.
+type Options struct {
+	// BaseURL is the dashboard's address (AUTOHOSTER_BASE_URL), e.g.
+	// "https://autohoster.lan". Unsafe requests must come from this origin.
+	BaseURL string
+	// TrustedProxies may set X-Forwarded-For.
+	TrustedProxies []netip.Prefix
+	// CSRFKey is the 32-byte key for CSRF tokens (derived from the master key).
+	CSRFKey []byte
+	// DB is checked by /healthz.
+	DB Pinger
+	// SitesRoot is checked by /healthz (the mount marker file must exist).
+	SitesRoot string
+	Logger    *slog.Logger
+}
+
+// Server holds the dashboard and webhook handlers.
+type Server struct {
+	options   Options
+	logger    *slog.Logger
+	assets    *web.Assets
+	dashboard http.Handler
+	webhook   http.Handler
+}
+
+// errorRenderer answers a request with a generic error page. cause is
+// logged (at debug level for client errors), never shown.
+type errorRenderer func(w http.ResponseWriter, r *http.Request, status int, cause error)
+
+// New builds the server.
+func New(options Options) (*Server, error) {
+	if options.Logger == nil {
+		return nil, errors.New("server: logger is required")
+	}
+	if len(options.CSRFKey) != 32 {
+		return nil, errors.New("server: CSRF key must be 32 bytes")
+	}
+	if options.BaseURL == "" {
+		return nil, errors.New("server: base URL is required")
+	}
+	var assets *web.Assets
+	var err error
+	assets, err = web.LoadAssets()
+	if err != nil {
+		return nil, err
+	}
+	var server *Server = &Server{options: options, logger: options.Logger, assets: assets}
+	server.dashboard = server.dashboardRoutes()
+	server.webhook = server.webhookRoutes()
+	return server, nil
+}
+
+// Dashboard returns the dashboard handler.
+func (s *Server) Dashboard() http.Handler {
+	return s.dashboard
+}
+
+// Webhook returns the webhook listener's handler.
+func (s *Server) Webhook() http.Handler {
+	return s.webhook
+}
+
+// dashboardRoutes builds the dashboard router with its middleware.
+func (s *Server) dashboardRoutes() http.Handler {
+	var csrf *csrfProtector = &csrfProtector{key: s.options.CSRFKey, origin: s.options.BaseURL}
+	var router *chi.Mux = chi.NewRouter()
+
+	// Outermost first. Client IP before logging (logged) and rate limiting
+	// (keyed by it); panic recovery inside logging, so a panic is logged as
+	// a 500; headers before any handler writes.
+	router.Use(
+		withClientIP(s.options.TrustedProxies),
+		logRequests(s.logger),
+		recoverPanic(s.logger, s.renderError),
+		securityHeaders(strings.HasPrefix(s.options.BaseURL, "https://")),
+		rateLimit(ratelimit.New(dashboardRateLimit), s.renderError),
+		requestTimeout(handlerTimeout),
+		limitBody(defaultBodyLimit, s.renderError),
+	)
+	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		s.renderError(w, r, http.StatusNotFound, nil)
+	})
+	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		s.renderError(w, r, http.StatusMethodNotAllowed, nil)
+	})
+
+	// No CSRF cookie needed for these.
+	router.Method(http.MethodGet, web.StaticPrefix+"*", s.assets)
+	router.Method(http.MethodHead, web.StaticPrefix+"*", s.assets)
+	router.Get("/healthz", s.handleHealthz)
+
+	// Pages: every request below gets the CSRF cookie and token, and every
+	// unsafe request is checked.
+	router.Group(func(pages chi.Router) {
+		pages.Use(csrf.middleware(s.renderError))
+		pages.Get("/", s.handleHome)
+	})
+	return router
+}
+
+// webhookRoutes builds the webhook listener's handler. Until Phase 2 it
+// answers 404 to everything (ROUTES.md §8).
+func (s *Server) webhookRoutes() http.Handler {
+	var notFound http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("not found\n"))
+	})
+	var handler http.Handler = notFound
+	handler = limitBody(defaultBodyLimit, s.renderPlainError)(handler)
+	handler = rateLimit(ratelimit.New(dashboardRateLimit), s.renderPlainError)(handler)
+	handler = securityHeaders(false)(handler)
+	handler = recoverPanic(s.logger, s.renderPlainError)(handler)
+	handler = logRequests(s.logger.With(slog.String("listener", "webhook")))(handler)
+	handler = withClientIP(s.options.TrustedProxies)(handler)
+	return handler
+}
+
+// handleHome renders the site list.
+func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
+	s.render(w, r, http.StatusOK, components.Home(s.page(r, "Sites")))
+}
+
+// page builds the data every full page needs.
+func (s *Server) page(r *http.Request, title string) components.Page {
+	return components.Page{Title: title, CSRFToken: CSRFToken(r.Context())}
+}
+
+// render writes a templ component as HTML.
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, component templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	var err error = component.Render(r.Context(), w)
+	if err != nil {
+		s.logger.Error("render page", slog.String("path", r.URL.Path), slog.Any("error", err))
+	}
+}
+
+// errorMessages are the only texts error pages show.
+var errorMessages map[int]string = map[int]string{
+	http.StatusBadRequest:            "Bad request.",
+	http.StatusForbidden:             "This request was refused. Reload the page and try again.",
+	http.StatusNotFound:              "Page not found.",
+	http.StatusMethodNotAllowed:      "This action isn't allowed here.",
+	http.StatusRequestEntityTooLarge: "The request is too large.",
+	http.StatusTooManyRequests:       "Too many requests. Wait a moment and try again.",
+	http.StatusInternalServerError:   "Something went wrong. The details are in the server log.",
+	http.StatusServiceUnavailable:    "The dashboard is not ready. Try again shortly.",
+}
+
+// errorMessage returns the generic text for a status code.
+func errorMessage(status int) string {
+	var message string
+	var ok bool
+	message, ok = errorMessages[status]
+	if !ok {
+		return http.StatusText(status)
+	}
+	return message
+}
+
+// renderError writes a generic error page (a fragment for htmx requests).
+func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int, cause error) {
+	s.logCause(r, status, cause)
+	var message string = errorMessage(status)
+	if r.Header.Get("HX-Request") == "true" {
+		s.render(w, r, status, components.ErrorFragment(message))
+		return
+	}
+	s.render(w, r, status, components.ErrorPage(s.page(r, http.StatusText(status)), status, message))
+}
+
+// renderPlainError writes a plain-text error, for the webhook listener.
+func (s *Server) renderPlainError(w http.ResponseWriter, r *http.Request, status int, cause error) {
+	s.logCause(r, status, cause)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = fmt.Fprintln(w, strings.ToLower(http.StatusText(status)))
+}
+
+// logCause logs why a request failed, if there is a reason worth keeping.
+func (s *Server) logCause(r *http.Request, status int, cause error) {
+	if cause == nil {
+		return
+	}
+	var level slog.Level = slog.LevelDebug
+	if status >= http.StatusInternalServerError {
+		level = slog.LevelError
+	} else if errors.Is(cause, errCSRF) {
+		level = slog.LevelWarn
+	}
+	s.logger.Log(r.Context(), level, "request refused",
+		slog.Int("status", status),
+		slog.String("path", r.URL.Path),
+		slog.String("client", ClientIP(r.Context()).String()),
+		slog.Any("reason", cause),
+	)
+}
+
+// Run serves the dashboard on listenAddr and, if webhookAddr isn't empty,
+// the webhook listener, until ctx is canceled. Then it lets running
+// requests finish (up to 10 s) and returns.
+func (s *Server) Run(ctx context.Context, listenAddr string, webhookAddr string) error {
+	var servers []*http.Server
+	var listeners []net.Listener
+	var addresses []string = []string{listenAddr}
+	var handlers []http.Handler = []http.Handler{s.dashboard}
+	var names []string = []string{"dashboard"}
+	if webhookAddr != "" {
+		addresses = append(addresses, webhookAddr)
+		handlers = append(handlers, s.webhook)
+		names = append(names, "webhook")
+	}
+
+	var listenConfig net.ListenConfig
+	for index, address := range addresses {
+		var listener net.Listener
+		var err error
+		listener, err = listenConfig.Listen(ctx, "tcp", address)
+		if err != nil {
+			for _, open := range listeners {
+				_ = open.Close()
+			}
+			return fmt.Errorf("listen on %s (%s): %w", address, names[index], err)
+		}
+		listeners = append(listeners, listener)
+		servers = append(servers, s.newHTTPServer(ctx, handlers[index]))
+	}
+
+	var errs chan error = make(chan error, len(servers))
+	for index, httpServer := range servers {
+		s.logger.Info("listening", slog.String("listener", names[index]), slog.String("address", listeners[index].Addr().String()))
+		go func(httpServer *http.Server, listener net.Listener) {
+			errs <- httpServer.Serve(listener)
+		}(httpServer, listeners[index])
+	}
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-errs:
+	}
+
+	var shutdownCtx context.Context
+	var cancel context.CancelFunc
+	shutdownCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	for _, httpServer := range servers {
+		var err error = httpServer.Shutdown(shutdownCtx)
+		if err != nil {
+			s.logger.Warn("shutdown", slog.Any("error", err))
+		}
+	}
+	if runErr != nil && !errors.Is(runErr, http.ErrServerClosed) {
+		return runErr
+	}
+	return nil
+}
+
+// newHTTPServer creates an http.Server with the timeouts and limits.
+func (s *Server) newHTTPServer(ctx context.Context, handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(s.logger.Handler(), slog.LevelWarn),
+		BaseContext: func(net.Listener) context.Context {
+			return context.WithoutCancel(ctx)
+		},
+	}
+}

@@ -1,0 +1,28 @@
+package components
+
+// Home is the site list (PLANNING.md §4.1). Until sites exist (ROADMAP
+// Step 6) it shows the empty table.
+templ Home(page Page) {
+	@layout(page) {
+		<div class="page-header">
+			<h1 class="page-title">Sites</h1>
+			<span class="summary">0 sites · 0 up · 0 down · 0 deploying</span>
+		</div>
+		<div class="table-wrap">
+			<table class="data-table">
+				<thead>
+					<tr>
+						for _, column := range siteColumns {
+							<th scope="col">{ column }</th>
+						}
+					</tr>
+				</thead>
+				<tbody>
+					<tr class="empty-row">
+						<td colspan={ len(siteColumns) }>No sites yet.</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
+	}
+}

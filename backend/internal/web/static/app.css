@@ -1,0 +1,273 @@
+/*
+ * AutoHoster styles. Rules only: every value is a var(--…) from tokens.css,
+ * apart from keywords that aren't design values (0, none, auto, inherit,
+ * 100%, …). css_test.go fails the build on anything else.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+  background: var(--colorBg);
+  color: var(--colorText);
+  font-family: var(--fontSans);
+  font-size: var(--fontSizeBase);
+  line-height: var(--lineHeightBase);
+}
+
+a {
+  color: var(--colorLink);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+:focus-visible {
+  outline: var(--outlineFocus);
+  outline-offset: var(--outlineOffset);
+}
+
+code,
+.mono {
+  font-family: var(--fontMono);
+  font-size: var(--fontSizeSmall);
+}
+
+/* ── top bar ─────────────────────────────────────────────────────────────── */
+
+.top-bar {
+  position: sticky;
+  top: 0;
+  z-index: var(--zIndexTopBar);
+  display: flex;
+  align-items: center;
+  gap: var(--spaceL);
+  height: var(--topBarHeight);
+  padding: 0 var(--spaceL);
+  background: var(--colorTopBarBg);
+  color: var(--colorTopBarText);
+}
+
+.top-bar-brand {
+  color: var(--colorTopBarText);
+  font-size: var(--fontSizeTitle);
+  font-weight: var(--fontWeightBold);
+}
+
+.top-bar-brand:hover {
+  text-decoration: none;
+}
+
+.top-bar-spacer {
+  flex: auto;
+}
+
+/* ── page ────────────────────────────────────────────────────────────────── */
+
+.page {
+  max-width: var(--pageMaxWidth);
+  margin: 0 auto;
+  padding: var(--spaceL);
+}
+
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spaceL);
+  margin-bottom: var(--spaceL);
+}
+
+.page-title {
+  margin: 0;
+  font-size: var(--fontSizeHeading);
+  font-weight: var(--fontWeightBold);
+  line-height: var(--lineHeightTight);
+}
+
+.summary {
+  color: var(--colorTextMuted);
+}
+
+.panel {
+  background: var(--colorSurface);
+  border: var(--borderDefault);
+  border-radius: var(--radiusMedium);
+  box-shadow: var(--shadowPanel);
+  padding: var(--spaceL);
+}
+
+.muted {
+  color: var(--colorTextMuted);
+}
+
+/* ── tables ──────────────────────────────────────────────────────────────── */
+
+.table-wrap {
+  overflow-x: auto;
+  border: var(--borderDefault);
+  border-radius: var(--radiusMedium);
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+
+.data-table th,
+.data-table td {
+  height: var(--tableRowHeight);
+  padding: var(--tableCellPadding);
+  border-bottom: var(--borderTable);
+  text-align: left;
+}
+
+.data-table th {
+  background: var(--colorSurface);
+  color: var(--colorTextMuted);
+  font-size: var(--fontSizeSmall);
+  font-weight: var(--fontWeightBold);
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.data-table tbody tr:hover td {
+  background: var(--colorSurfaceHover);
+}
+
+.data-table .empty-row td {
+  padding: var(--spaceXl);
+  color: var(--colorTextMuted);
+  text-align: center;
+}
+
+.data-table .empty-row:hover td {
+  background: none;
+}
+
+/* ── status pills (colour plus text, never colour alone) ─────────────────── */
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spaceS);
+  padding: var(--pillPadding);
+  border-radius: var(--radiusPill);
+  font-size: var(--fontSizeSmall);
+}
+
+.status-pill::before {
+  content: "";
+  width: var(--pillDotSize);
+  height: var(--pillDotSize);
+  border-radius: var(--radiusPill);
+  background: currentColor;
+}
+
+.status-up {
+  color: var(--colorStatusUp);
+  background: var(--colorStatusUpBg);
+}
+
+.status-down {
+  color: var(--colorStatusDown);
+  background: var(--colorStatusDownBg);
+}
+
+.status-deploying {
+  color: var(--colorStatusDeploying);
+  background: var(--colorStatusDeployingBg);
+}
+
+.status-stopped {
+  color: var(--colorStatusStopped);
+  background: var(--colorStatusStoppedBg);
+}
+
+.status-unknown {
+  color: var(--colorStatusUnknown);
+  background: var(--colorStatusUnknownBg);
+}
+
+/* ── buttons ─────────────────────────────────────────────────────────────── */
+
+.button {
+  display: inline-block;
+  padding: var(--buttonPadding);
+  border: var(--borderStrong);
+  border-radius: var(--radiusMedium);
+  background: var(--colorButtonBg);
+  color: var(--colorButtonText);
+  font: inherit;
+  font-weight: var(--fontWeightBold);
+  cursor: pointer;
+  transition: background var(--transitionFast);
+}
+
+.button:hover {
+  background: var(--colorButtonBgHover);
+  text-decoration: none;
+}
+
+.button:disabled,
+.button[aria-disabled="true"] {
+  opacity: var(--opacityDisabled);
+  cursor: not-allowed;
+}
+
+/* ── error pages ─────────────────────────────────────────────────────────── */
+
+.error-panel {
+  max-width: var(--panelMaxWidth);
+  margin: var(--spaceXxl) auto;
+  text-align: center;
+}
+
+.error-code {
+  margin: 0;
+  color: var(--colorTextMuted);
+  font-family: var(--fontMono);
+  font-size: var(--fontSizeHuge);
+}
+
+.error-message {
+  margin: var(--spaceM) 0 var(--spaceL);
+  font-size: var(--fontSizeTitle);
+}
+
+.error-text {
+  color: var(--colorDanger);
+}
+
+/* ── htmx (its own indicator styles are off, because of the CSP) ─────────── */
+
+.htmx-indicator {
+  opacity: var(--opacityHidden);
+  transition: opacity var(--transitionFast);
+}
+
+.htmx-request .htmx-indicator,
+.htmx-request.htmx-indicator {
+  opacity: var(--opacityVisible);
+}
+
+/* ── narrow screens ──────────────────────────────────────────────────────── */
+
+@media (max-width: 720px) {
+  .page {
+    padding: var(--spaceM);
+  }
+}

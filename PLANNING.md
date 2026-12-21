@@ -980,14 +980,16 @@ AutoHoster/
 │   │   │   ├── migrations/           # goose SQL migrations: the schema's source of truth
 │   │   │   ├── queries/              # .sql files for sqlc
 │   │   │   └── store/                # sqlc-generated Go code (make generate; committed)
-│   │   ├── server/                   # chi router, handlers, middleware
-│   │   ├── auth/                     # passwords, TOTP, sessions, CSRF, rate limiting, reset links
+│   │   ├── server/                   # chi router, handlers, middleware, CSRF, client IP, /healthz
+│   │   ├── auth/                     # passwords, TOTP, tokens, sessions, reset links
+│   │   ├── ratelimit/                # token bucket per key (client IP, username)
 │   │   ├── authz/                    # roles, loadOwnSite, admin-only middleware
 │   │   ├── accounts/                 # invites, sign-up, accounts page, profiles, archive/transfer
 │   │   ├── audit/                    # audit log writer
 │   │   ├── web/
 │   │   │   ├── components/           # templ components (.templ), SVG sparklines
-│   │   │   └── static/               # htmx.min.js, htmx-sse.js, tokens.css (variables), app.css (rules)
+│   │   │   ├── static/               # htmx.min.js, htmx-sse.js, tokens.css (variables), app.css (rules)
+│   │   │   └── licenses/             # licences of the vendored JavaScript (not served)
 │   │   ├── webhook/                  # webhook listener + signature verification per git host
 │   │   ├── poller/                   # git ls-remote polling loop
 │   │   ├── executor/                 # job loop, pipeline orchestration
@@ -1050,8 +1052,8 @@ equivalent to root on the host, so it is treated as a high-value target.
 ### 9.2 Authentication & sessions
 - argon2id password hashing (64 MiB memory, 3 iterations, 4 threads, 16-byte salt),
   NFKC-normalised input, at most 4 hashes at once.
-- Password rules: 12–128 characters, not in the offline common-password list, not
-  at least 5 different characters, doesn't contain the username.
+- Password rules: 12–128 characters, not in the offline common-password list, at
+  least 5 different characters, doesn't contain the username.
 - TOTP codes are accepted for ±30 s, and a code from an already used time step is refused.
 - **TOTP 2FA mandatory from Phase 1** for every user.
 - Login rate limiting per IP and per username; account lockout with backoff after
@@ -1073,15 +1075,25 @@ equivalent to root on the host, so it is treated as a high-value target.
   - rate limits per IP on `/register` and invite checks.
 
 ### 9.3 Web hardening
-- CSRF: per-session token sent by HTMX via `hx-headers`, checked on every non-GET,
-  plus `Origin` header check, plus `SameSite=Strict`.
+- CSRF: token sent by HTMX via `hx-headers` (or a `csrfToken` form field), checked on
+  every request except GET/HEAD/OPTIONS, plus an exact `Origin` check against
+  `AUTOHOSTER_BASE_URL`, plus `Sec-Fetch-Site: same-origin` when the browser sends it,
+  plus `SameSite=Strict`. The token is an HMAC (key derived from the master key) of a
+  random secret in the `__Host-csrf` cookie; Step 5 adds the session to it.
 - Strict Content Security Policy, no inline scripts or styles:
   `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;
-  connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`.
+  font-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none';
+  base-uri 'none'; form-action 'self'`.
 - HTMX configured for CSP: `includeIndicatorStyles: false`, `allowEval: false`,
-  `allowScriptTags: false`, `selfRequestsOnly: true`.
+  `allowScriptTags: false`, `selfRequestsOnly: true`; and `historyCacheSize: 0`, so
+  no page content is stored in the browser's localStorage.
 - Headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
-  `Permissions-Policy` locked down, `Cross-Origin-Opener-Policy: same-origin`.
+  `Permissions-Policy` locked down, `Cross-Origin-Opener-Policy: same-origin`,
+  `Cross-Origin-Resource-Policy: same-origin`, `X-Frame-Options: DENY`,
+  `Cache-Control: no-store` (static files: immutable, content-hashed names),
+  HSTS (one year) when `AUTOHOSTER_BASE_URL` is https.
+- Request logs contain the path but never the query string (it can hold invite and
+  reset tokens).
 - All output auto-escaped by templ; generic error pages (no stack traces).
 - Request body size limits and server timeouts (`ReadHeaderTimeout`, etc.).
 

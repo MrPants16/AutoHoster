@@ -86,9 +86,14 @@ Common status codes:
 ### Security headers on every response
 
 `Content-Security-Policy` (strict, no inline scripts/styles),
-`Strict-Transport-Security`, `X-Content-Type-Options: nosniff`,
+`Strict-Transport-Security` (only when `AUTOHOSTER_BASE_URL` is https),
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`,
-`Cache-Control: no-store` on everything except `/static/*`.
+`Cross-Origin-Resource-Policy`, `Cache-Control: no-store` on everything except `/static/*`.
+
+Every page sets the `__Host-csrf` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`) if the
+browser doesn't have it yet. Every client IP (IPv6: per /64) is limited to 10 requests/s
+(bursts of 60); over that → `429` with `Retry-After`.
 
 ---
 
@@ -189,12 +194,15 @@ Same as `/register/2fa`. On success the reset token is used up, all old sessions
 gone, and a new session is created → `303 /`.
 
 ### `GET /static/{file}` — `public`
-Embedded assets (`htmx.min.js`, `htmx-sse.js`, `tokens.css`, `app.css`). File names carry
-a content hash; `Cache-Control: public, max-age=31536000, immutable`. Unknown → `404`.
+Embedded assets (`htmx.min.js`, `htmx-sse.js`, `tokens.css`, `app.css`), served only under
+their content-hashed names (e.g. `app.3f2a1b9c0d4e5f60.css`; the plain name is `404`).
+`Cache-Control: public, max-age=31536000, immutable`, `ETag`. Unknown → `404`. No cookies.
 
-### `GET /healthz` — `public` (bound to localhost only)
-`200 text/plain` `ok` when MySQL is reachable and the NAS marker file exists, otherwise
-`503` with a one-word reason (`db`, `nas`). No other details.
+### `GET /healthz` — `public` (this machine only)
+Only for requests straight from the loopback address without `X-Forwarded-For` /
+`Forwarded` (anything else gets `404`, as if the route didn't exist).
+`200 text/plain` `ok` when MySQL is reachable and the marker file `.autohoster-root`
+exists in the sites root, otherwise `503` with a one-word reason (`db`, `nas`). No other details.
 
 ---
 
