@@ -186,14 +186,20 @@ so no script mistakes them for success.
 **Done when:** invite → register → 2FA → login → logout works end to end; tests cover
 lockout, expired invites, session timeout, CSRF and reset links.
 
-### Step 6 — Admin: accounts & invites
+### Step 6 — Admin: accounts & invites ✔
 **Goal:** admins can invite people and manage accounts. (§4.5)
 
-- [ ] Role check middleware (non-admins get `404`)
-- [ ] Accounts page: invite list (create, revoke), account list with filters
-- [ ] User profile: site limit, **Block new sites**, reset link, disable / enable
-- [ ] Admin accounts show no actions
-- [ ] `loadOwnSite` helper + the cross-account test framework (used from Step 11 on)
+- [x] Role check middleware (non-admins and visitors get `404`; the role is read from
+      MySQL on every request, so removing it takes effect at once)
+- [x] Accounts page: invite list (create with re-auth, link shown once; revoke), account
+      list with filters (all / limit 0 — waiting / disabled)
+- [x] User profile: site limit, **Block new sites**, reset link, disable / enable, plus
+      the usage table (name, port, status, data size, uptime, restarts; CPU, memory and
+      network fill in with the monitor step). Destructive actions need a confirm box
+- [x] Admin accounts show no actions, and every action on them is `404` (checked in SQL too)
+- [x] `authz.LoadOwnSite` + `Server.loadOwnSite`, and the cross-account tests: every
+      `{siteID}` route is walked and must answer another account's site exactly like a
+      missing one (used from Step 11 on); every `/admin` route is walked for the 404 test
 
 **Done when:** an admin can invite, set limits, block, reset and disable users; a
 non-admin gets 404 on every `/admin` route (tested).

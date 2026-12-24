@@ -25,6 +25,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/auth"
 	"github.com/mrpants16/autohoster/backend/internal/cli"
 	"github.com/mrpants16/autohoster/backend/internal/db"
+	"github.com/mrpants16/autohoster/backend/internal/db/store"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	dashboard "github.com/mrpants16/autohoster/backend/internal/server"
 )
@@ -59,6 +60,7 @@ type authEnv struct {
 	clock    *testClock
 	service  *accounts.Service
 	server   *httptest.Server
+	routes   *dashboard.Server
 }
 
 func newAuthEnv(t *testing.T) *authEnv {
@@ -86,6 +88,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 		DB:        runtime,
 		SitesRoot: t.TempDir(),
 		Accounts:  service,
+		Queries:   store.New(runtime),
 		Logger:    logger,
 	})
 	if err != nil {
@@ -94,7 +97,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 	testServer.Config.Handler = server.Dashboard()
 	testServer.StartTLS()
 	t.Cleanup(testServer.Close)
-	return &authEnv{t: t, database: database, runtime: runtime, clock: clock, service: service, server: testServer}
+	return &authEnv{t: t, database: database, runtime: runtime, clock: clock, service: service, server: testServer, routes: server}
 }
 
 // testLogWriter sends log lines to the test's output (shown on failure).

@@ -26,6 +26,9 @@ templ layout(page Page) {
 					<nav class="top-bar-nav" aria-label="Main">
 						<a class="top-bar-link" href="/">Sites</a>
 						<a class="top-bar-link" href="/audit">Audit log</a>
+						if page.User.IsAdmin {
+							<a class="top-bar-link" href="/admin/accounts">Accounts</a>
+						}
 					</nav>
 				}
 				<span class="top-bar-spacer"></span>

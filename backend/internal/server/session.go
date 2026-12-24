@@ -113,6 +113,12 @@ func (s *Server) requireUser(next http.Handler) http.Handler {
 // confirmation form (401); after confirming, the person is sent to returnTo
 // and repeats the action.
 func (s *Server) requireReauth(returnTo string) func(http.Handler) http.Handler {
+	return s.requireReauthFor(func(*http.Request) string { return returnTo })
+}
+
+// requireReauthFor is requireReauth for pages whose address depends on the
+// request (a profile, a site).
+func (s *Server) requireReauthFor(returnTo func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var identity accounts.Identity
@@ -124,7 +130,7 @@ func (s *Server) requireReauth(returnTo string) func(http.Handler) http.Handler 
 			if r.Header.Get("HX-Request") == "true" {
 				w.Header().Set("HX-Trigger", "reauthRequired")
 			}
-			s.render(w, r, http.StatusUnauthorized, components.Reauth(s.page(r, "Confirm it's you"), components.ReauthForm{Next: returnTo}))
+			s.render(w, r, http.StatusUnauthorized, components.Reauth(s.page(r, "Confirm it's you"), components.ReauthForm{Next: returnTo(r)}))
 		})
 	}
 }

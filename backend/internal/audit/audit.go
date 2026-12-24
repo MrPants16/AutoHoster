@@ -28,13 +28,20 @@ const (
 	ActionSessionsRevokeAll string = "sessions_revoke_all"
 	ActionResetLinkCreate   string = "reset_link_create"
 	ActionResetComplete     string = "reset_complete"
+	ActionInviteRevoke      string = "invite_revoke"
+	ActionAccountLimit      string = "account_limit"
+	ActionAccountBlock      string = "account_block"
+	ActionAccountUnblock    string = "account_unblock"
+	ActionAccountDisable    string = "account_disable"
+	ActionAccountEnable     string = "account_enable"
 )
 
 // AccountActions are the account-level events admins see for every account
 // (PLANNING.md §4.5). Everything else is visible only to its own account.
 var AccountActions []string = []string{
 	ActionInviteCreate, ActionRegister, ActionLoginOK, ActionLoginFail,
-	ActionResetLinkCreate, ActionResetComplete,
+	ActionResetLinkCreate, ActionResetComplete, ActionInviteRevoke, ActionAccountLimit,
+	ActionAccountBlock, ActionAccountUnblock, ActionAccountDisable, ActionAccountEnable,
 }
 
 // AllActions lists every action, for the audit page's filter.
@@ -42,6 +49,8 @@ var AllActions []string = []string{
 	ActionInviteCreate, ActionRegister, ActionLoginOK, ActionLoginFail, ActionTOTPFail,
 	ActionLogout, ActionReauthOK, ActionReauthFail, ActionPasswordChange, ActionTOTPReset,
 	ActionSessionRevoke, ActionSessionsRevokeAll, ActionResetLinkCreate, ActionResetComplete,
+	ActionInviteRevoke, ActionAccountLimit, ActionAccountBlock, ActionAccountUnblock,
+	ActionAccountDisable, ActionAccountEnable,
 }
 
 // SourceCLI is the "IP" of entries made with the autohoster command line.

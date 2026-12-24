@@ -502,24 +502,29 @@ additionally see account-level events (§4.5), never file paths of others' sites
 
 | Route | Access | Input | Returns |
 |---|---|---|---|
-| `GET /admin/accounts` | admin | query `filter` = `all` \| `waiting` (limit 0) \| `disabled` | Page: invite list + account list |
-| `POST /admin/invites` | admin + reauth | `label` (≤ 64, optional), `validDays` (1–30, default 7) | Fragment showing the invite link **once** + updated invite list |
-| `POST /admin/invites/{inviteId}/revoke` | admin | — | Updated invite row; `409` if already used |
+| `GET /admin/accounts` | admin | query `filter` = `all` \| `waiting` (limit 0) \| `disabled`; `done` (notice) | Page: newest 200 invites (label, created, created by, expires, status) + account list (username, role, status, sites / limit, ⚑ waiting, blocked, last login, registered) |
+| `POST /admin/invites` | admin + reauth | `label` (≤ 100, optional), `validDays` (1–30, default 7) | `200` Accounts page showing the invite link **once**; `422` with field errors |
+| `POST /admin/invites/{inviteId}/revoke` | admin | — | `303` → `/admin/accounts?done=revoked`; `409` if already used or revoked; `404` unknown |
 
 ### User profile
 
 | Route | Access | Input | Returns |
 |---|---|---|---|
-| `GET /admin/accounts/{userId}` | admin | — | Profile page: account info, site limit, block flag, actions, usage table |
-| `GET /admin/accounts/{userId}/sites/rows` | admin | — | Fragment: usage rows (name, port, status, CPU, memory, net Gbps, data size, uptime, restarts, ⚠). Polled every 5 s. **Nothing else about the sites** |
-| `POST /admin/accounts/{userId}/limit` | admin + reauth | `maxSites` (0–1000) | Updated profile header fragment |
-| `POST /admin/accounts/{userId}/block` | admin | `blocked` (bool) | Updated profile header fragment |
-| `POST /admin/accounts/{userId}/reset` | admin + reauth | — | Fragment with a one-time **reset link** (shown once, valid 24 h); user logged out everywhere |
-| `POST /admin/accounts/{userId}/disable` | admin + reauth | — | Updated header; all the user's sessions ended; sites keep running |
-| `POST /admin/accounts/{userId}/enable` | admin | — | Updated header |
-| `POST /admin/accounts/{userId}/delete` | admin + reauth | `confirmUsername` (must match) | Account deleted, all its sites stopped and **archived** (files kept) → redirect to `/admin/accounts` |
+| `GET /admin/accounts/{userId}` | admin | `done` (notice) | Profile page: account info, actions (none for admins), usage table (name, port, status, CPU, memory, net Gbps, data size, uptime, restarts). **Nothing else about the sites** |
+| `GET /admin/accounts/{userId}/sites/rows` *(monitor step)* | admin | — | Fragment: the usage rows, polled every 5 s once usage is measured |
+| `POST /admin/accounts/{userId}/limit` | admin + reauth | `maxSites` (0–1000) | `303` → profile `?done=limit`; `422` profile with the field error |
+| `POST /admin/accounts/{userId}/block` | admin | `blocked` = `true` \| `false` | `303` → profile `?done=blocked` / `unblocked`; `400` other values |
+| `POST /admin/accounts/{userId}/reset` | admin + reauth | `confirm=yes` | `200` profile with a one-time **reset link** (shown once, valid 24 h); password and 2FA cleared, user logged out everywhere; `422` without `confirm` |
+| `POST /admin/accounts/{userId}/disable` | admin + reauth | `confirm=yes` | `303` → profile `?done=disabled`; all the user's sessions and half-finished logins ended; sites keep running; `422` without `confirm` |
+| `POST /admin/accounts/{userId}/enable` | admin | — | `303` → profile `?done=enabled`; lockout cleared |
+| `POST /admin/accounts/{userId}/delete` *(Step 14)* | admin + reauth | `confirmUsername` (must match) | Account deleted, all its sites stopped and **archived** (files kept) → redirect to `/admin/accounts` |
 
-All account actions on an **admin** account → `404` (admins are managed in MySQL).
+All account actions on an **admin** account → `404` (admins are managed in MySQL), as
+are unknown ids, unfinished sign-ups and malformed ids (`0`, `01`, `abc`).
+Every admin action is written to the audit log as the **admin's** entry (their IP),
+with the account's username in the details, so the account never sees an admin's IP:
+`invite_create`, `invite_revoke`, `account_limit`, `account_block`, `account_unblock`,
+`account_disable`, `account_enable`, `reset_link_create`.
 
 ### Other users' sites — usage & control only
 

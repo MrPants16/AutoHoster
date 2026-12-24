@@ -52,6 +52,11 @@
      inverted codes. */
   --colorQrBg: #ffffff;
   --colorQrFg: #000000;
+  --colorFlagBg: #fff8c5;
+  --colorFlagText: #7d4e00;
+  --colorButtonDangerBg: #d1242f;
+  --colorButtonDangerBgHover: #a40e26;
+  --colorButtonDangerText: #ffffff;
 
   /* borders */
   --borderWidth: 1px;
@@ -98,6 +103,7 @@
   --panelGridColumns: repeat(auto-fit, minmax(var(--panelGridMin), 1fr));
   --qrSize: 220px;
   --codeInputWidth: 10ch;
+  --numberInputWidth: 9ch;
   --cellTruncateMaxWidth: 360px;
 
   /* tables */
@@ -165,5 +171,10 @@
     --colorTopBarLinkMuted: #9198a1;
     --colorQrBg: #ffffff;
     --colorQrFg: #000000;
+    --colorFlagBg: #272115;
+    --colorFlagText: #d29922;
+    --colorButtonDangerBg: #da3633;
+    --colorButtonDangerBgHover: #b62324;
+    --colorButtonDangerText: #ffffff;
   }
 }

@@ -173,6 +173,25 @@ code,
   margin: 0;
 }
 
+.flag {
+  margin-left: var(--spaceS);
+  padding: var(--badgePadding);
+  border-radius: var(--radiusPill);
+  background: var(--colorFlagBg);
+  color: var(--colorFlagText);
+  font-size: var(--fontSizeSmall);
+}
+
+.filter-links {
+  display: flex;
+  gap: var(--spaceL);
+}
+
+.filter-link-current {
+  color: var(--colorText);
+  font-weight: var(--fontWeightBold);
+}
+
 .pagination {
   display: flex;
   justify-content: center;
@@ -254,6 +273,16 @@ code,
   background: var(--colorInputBg);
   color: var(--colorText);
   font: inherit;
+}
+
+.field-number {
+  width: var(--numberInputWidth);
+}
+
+.field-check {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spaceM);
 }
 
 .field-code {
@@ -433,6 +462,15 @@ code,
 
 .button-secondary:hover {
   background: var(--colorButtonSecondaryBgHover);
+}
+
+.button-danger {
+  background: var(--colorButtonDangerBg);
+  color: var(--colorButtonDangerText);
+}
+
+.button-danger:hover {
+  background: var(--colorButtonDangerBgHover);
 }
 
 .link-button {

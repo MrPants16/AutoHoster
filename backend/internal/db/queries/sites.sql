@@ -4,8 +4,9 @@ INSERT INTO sites (owner_id, name, folder_name, repo_url, branch, site_type, typ
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetOwnSite :one
--- The only way to load one site for its owner: a site of another account
--- returns no row, so the handler answers 404 (admins included).
+-- The only way to load one site for its owner (authz.LoadOwnSite): a site of
+-- another account returns no row, so the handler answers 404 (admins
+-- included). Archived sites have no owner, so they never match.
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, run_on,
        host_port, data_mount_path, data_size_bytes, stopped_by_admin, container_port,
        health_check_path, auto_deploy, poll_interval_sec, status, status_checked_at,

@@ -57,12 +57,7 @@ func (s *Service) CreateResetLink(ctx context.Context, username string, lifetime
 		if txErr != nil {
 			return txErr
 		}
-		return audit.Write(ctx, queries, now, audit.Entry{
-			UserID: userIDPointer(user.ID),
-			Action: audit.ActionResetLinkCreate,
-			IP:     client.IP,
-			Detail: map[string]string{"expires": expiresAt.Format(time.RFC3339), "createdBy": createdByText(createdBy)},
-		})
+		return audit.Write(ctx, queries, now, resetLinkEntry(user.ID, user.Username, expiresAt, createdBy, client))
 	})
 	if err != nil {
 		return "", time.Time{}, err
@@ -213,6 +208,19 @@ func (s *Service) ConfirmReset(ctx context.Context, flowToken string, code strin
 		return "", err
 	}
 	return sessionToken, nil
+}
+
+// resetLinkEntry is the audit entry of a new reset link. An admin's link is
+// logged as the admin's action (their IP, the account in the details), so
+// the account doesn't see the admin's IP; a link from the command line is
+// logged on the account itself.
+func resetLinkEntry(userID uint64, username string, expiresAt time.Time, createdBy *uint64, client Client) audit.Entry {
+	var detail map[string]string = map[string]string{"expires": expiresAt.Format(time.RFC3339), "createdBy": createdByText(createdBy)}
+	if createdBy == nil {
+		return audit.Entry{UserID: userIDPointer(userID), Action: audit.ActionResetLinkCreate, IP: client.IP, Detail: detail}
+	}
+	detail["account"] = username
+	return audit.Entry{UserID: createdBy, Action: audit.ActionResetLinkCreate, IP: client.IP, Detail: detail}
 }
 
 // createdByText names who made a reset link in the audit log: an admin's

@@ -167,3 +167,161 @@ func auditPageURL(page int, action string) string {
 	}
 	return "/audit?" + query.Encode()
 }
+
+// NewLink is an invite or reset link right after it was made. It is shown
+// once: only its hash is stored.
+type NewLink struct {
+	URL       string
+	ExpiresAt time.Time
+}
+
+// AccountRow is one account on the admin Accounts page.
+type AccountRow struct {
+	ID          uint64
+	Username    string
+	IsAdmin     bool
+	Disabled    bool
+	Blocked     bool
+	MaxSites    uint32
+	SiteCount   int64
+	CreatedAt   time.Time
+	LastLoginAt *time.Time
+}
+
+// InviteRow is one invite on the admin Accounts page.
+type InviteRow struct {
+	ID        uint64
+	Label     string
+	CreatedBy string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	UsedBy    string
+	// State is open, used, revoked or expired.
+	State string
+}
+
+// Filter is one choice of the account list filter.
+type Filter struct {
+	Value string
+	Label string
+}
+
+// AdminAccountsView is the admin Accounts page.
+type AdminAccountsView struct {
+	Filter   string
+	Filters  []Filter
+	Accounts []AccountRow
+	Invites  []InviteRow
+	// NewInvite is set right after an invite was created.
+	NewInvite       *NewLink
+	InviteLabel     string
+	InviteValidDays string
+	InviteErrors    map[string]string
+	MaxValidDays    int
+	MaxLabelRunes   int
+	Notice          string
+	NoticeIsProblem bool
+}
+
+// SiteUsageRow is what an admin sees of another account's site.
+type SiteUsageRow struct {
+	Name           string
+	Port           string
+	Status         string
+	StoppedByAdmin bool
+	DataSize       string
+	Uptime         string
+	Restarts       uint32
+}
+
+// AdminProfileView is a user profile for admins.
+type AdminProfileView struct {
+	Account      AccountRow
+	TOTPEnabled  bool
+	ResetPending bool
+	Sites        []SiteUsageRow
+	// ResetLink is set right after a reset link was made.
+	ResetLink    *NewLink
+	LimitValue   string
+	LimitErrors  map[string]string
+	ConfirmError string
+	MaxSiteLimit uint32
+	Notice       string
+}
+
+// accountPath links to an account's profile.
+func accountPath(id uint64) string {
+	return "/admin/accounts/" + strconv.FormatUint(id, 10)
+}
+
+// siteLimitText is "sites / limit"; admins have no limit.
+func siteLimitText(account AccountRow) string {
+	var limit string = strconv.FormatUint(uint64(account.MaxSites), 10)
+	if account.IsAdmin {
+		limit = "—"
+	}
+	return strconv.FormatInt(account.SiteCount, 10) + " / " + limit
+}
+
+// waitingForLimit marks users who registered but can't host sites yet.
+func waitingForLimit(account AccountRow) bool {
+	return !account.IsAdmin && !account.Disabled && account.MaxSites == 0
+}
+
+// accountStatusText names an account's status.
+func accountStatusText(account AccountRow) string {
+	if account.Disabled {
+		return "Disabled"
+	}
+	return "Active"
+}
+
+// inviteStateText describes an invite's state.
+func inviteStateText(invite InviteRow) string {
+	switch invite.State {
+	case "used":
+		if invite.UsedBy == "" {
+			return "Used"
+		}
+		return "Used by " + invite.UsedBy
+	case "revoked":
+		return "Revoked"
+	case "expired":
+		return "Expired"
+	}
+	return "Open"
+}
+
+// optionalTime shows a time or a dash.
+func optionalTime(value *time.Time) string {
+	if value == nil {
+		return "—"
+	}
+	return FormatTime(*value)
+}
+
+// siteStatusLabels are the visible names of site states.
+var siteStatusLabels map[string]string = map[string]string{
+	"up": "Up", "down": "Down", "deploying": "Deploying", "stopped": "Stopped", "unknown": "Unknown",
+}
+
+// siteStatusText names a site state.
+func siteStatusText(status string) string {
+	var label string
+	var ok bool
+	label, ok = siteStatusLabels[status]
+	if !ok {
+		return "Unknown"
+	}
+	return label
+}
+
+// siteStatusClass is the status pill's class.
+func siteStatusClass(status string) string {
+	var ok bool
+	_, ok = siteStatusLabels[status]
+	if !ok {
+		status = "unknown"
+	}
+	return "status-pill status-" + status
+}

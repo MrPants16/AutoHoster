@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/mrpants16/autohoster/backend/internal/accounts"
+	"github.com/mrpants16/autohoster/backend/internal/db/store"
 	"github.com/mrpants16/autohoster/backend/internal/ratelimit"
 	"github.com/mrpants16/autohoster/backend/internal/web"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
@@ -66,7 +67,9 @@ type Options struct {
 	SitesRoot string
 	// Accounts is the account logic (login, sessions, sign-up, …).
 	Accounts *accounts.Service
-	Logger   *slog.Logger
+	// Queries reads sites for loadOwnSite. Nil only in tests without a database.
+	Queries *store.Queries
+	Logger  *slog.Logger
 }
 
 // Server holds the dashboard and webhook handlers.
@@ -188,6 +191,24 @@ func (s *Server) dashboardRoutes() http.Handler {
 			user.Post("/account/sessions/revoke-all", s.handleRevokeOtherSessions)
 			user.Post("/account/sessions/{publicID}/revoke", s.handleRevokeSession)
 			user.Get("/audit", s.handleAudit)
+		})
+
+		// Admins only. Everyone else, logged in or not, gets 404, so these
+		// routes look like they don't exist.
+		pages.Route("/admin", func(admin chi.Router) {
+			admin.Use(s.requireAdmin)
+			admin.Get("/accounts", s.handleAdminAccounts)
+			admin.With(s.requireReauth("/admin/accounts")).Post("/invites", s.handleCreateInvite)
+			admin.Post("/invites/{inviteID}/revoke", s.handleRevokeInvite)
+			admin.Route("/accounts/{userID}", func(profile chi.Router) {
+				var reauth func(http.Handler) http.Handler = s.requireReauthFor(profilePathOf)
+				profile.Get("/", s.handleAdminProfile)
+				profile.With(reauth).Post("/limit", s.handleSetSiteLimit)
+				profile.Post("/block", s.handleSetBlocked)
+				profile.With(reauth).Post("/reset", s.handleAdminReset)
+				profile.With(reauth).Post("/disable", s.handleDisableAccount)
+				profile.Post("/enable", s.handleEnableAccount)
+			})
 		})
 	})
 	return router
@@ -374,4 +395,28 @@ func (s *Server) newHTTPServer(ctx context.Context, handler http.Handler) *http.
 			return context.WithoutCancel(ctx)
 		},
 	}
+}
+
+// Route is one route of the dashboard, for tests that check every route
+// (admin routes 404 for non-admins, site routes 404 for other accounts).
+type Route struct {
+	Method  string
+	Pattern string
+}
+
+// Routes lists the dashboard's routes.
+func (s *Server) Routes() ([]Route, error) {
+	var routes []Route
+	var walk chi.WalkFunc = func(method string, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		routes = append(routes, Route{Method: method, Pattern: pattern})
+		return nil
+	}
+	var router chi.Routes
+	var ok bool
+	router, ok = s.dashboard.(chi.Routes)
+	if !ok {
+		return nil, errors.New("server: dashboard is not a chi router")
+	}
+	var err error = chi.Walk(router, walk)
+	return routes, err
 }

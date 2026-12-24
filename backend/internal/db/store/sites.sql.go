@@ -96,8 +96,9 @@ type GetOwnSiteRow struct {
 	UpdatedAt       time.Time
 }
 
-// The only way to load one site for its owner: a site of another account
-// returns no row, so the handler answers 404 (admins included).
+// The only way to load one site for its owner (authz.LoadOwnSite): a site of
+// another account returns no row, so the handler answers 404 (admins
+// included). Archived sites have no owner, so they never match.
 func (q *Queries) GetOwnSite(ctx context.Context, arg GetOwnSiteParams) (GetOwnSiteRow, error) {
 	row := q.db.QueryRowContext(ctx, getOwnSite, arg.ID, arg.OwnerID)
 	var i GetOwnSiteRow

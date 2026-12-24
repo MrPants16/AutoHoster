@@ -1,0 +1,320 @@
+package components
+
+import "strconv"
+
+// AdminAccounts is the admin Accounts page: invite links and accounts.
+templ AdminAccounts(page Page, view AdminAccountsView) {
+	@layout(page) {
+		<div class="page-header">
+			<h1 class="page-title">Accounts</h1>
+		</div>
+		if view.Notice != "" {
+			if view.NoticeIsProblem {
+				@formError(view.Notice)
+			} else {
+				<p class="notice" role="status">{ view.Notice }</p>
+			}
+		}
+		if view.NewInvite != nil {
+			@newLinkPanel("New invite link", *view.NewInvite, "Pass it on to the person directly. It works for one account.")
+		}
+		<section class="section">
+			<div class="page-header">
+				<h2 class="section-title">Invite links</h2>
+			</div>
+			<form class="inline-form filter-form section" method="post" action="/admin/invites">
+				@csrfField(page)
+				<label class="field-inline">
+					<span class="field-label">Label</span>
+					<input class="field-input" type="text" name="label" value={ view.InviteLabel } maxlength={ strconv.Itoa(view.MaxLabelRunes) } placeholder="for Sam"/>
+				</label>
+				<label class="field-inline">
+					<span class="field-label">Valid for (days)</span>
+					<input class="field-input field-number" type="number" name="validDays" value={ view.InviteValidDays } min="1" max={ strconv.Itoa(view.MaxValidDays) } required/>
+				</label>
+				<button class="button" type="submit">New invite link</button>
+			</form>
+			@fieldError(view.InviteErrors, "label")
+			@fieldError(view.InviteErrors, "validDays")
+			<div class="table-wrap">
+				<table class="data-table">
+					<thead>
+						<tr>
+							<th scope="col">Label</th>
+							<th scope="col">Created</th>
+							<th scope="col">Created by</th>
+							<th scope="col">Expires</th>
+							<th scope="col">Status</th>
+							<th scope="col"></th>
+						</tr>
+					</thead>
+					<tbody>
+						if len(view.Invites) == 0 {
+							<tr class="empty-row">
+								<td colspan="6">No invite links yet.</td>
+							</tr>
+						}
+						for _, invite := range view.Invites {
+							<tr>
+								<td class="cell-truncate">
+									if invite.Label != "" {
+										{ invite.Label }
+									} else {
+										<span class="muted">—</span>
+									}
+								</td>
+								<td>{ FormatTime(invite.CreatedAt) }</td>
+								<td class="mono">
+									if invite.CreatedBy != "" {
+										{ invite.CreatedBy }
+									} else {
+										<span class="muted">command line</span>
+									}
+								</td>
+								<td>{ FormatTime(invite.ExpiresAt) }</td>
+								<td>{ inviteStateText(invite) }</td>
+								<td>
+									if invite.State == "open" {
+										<form class="inline-form" method="post" action={ templ.SafeURL("/admin/invites/" + strconv.FormatUint(invite.ID, 10) + "/revoke") }>
+											@csrfField(page)
+											<button class="link-button" type="submit">Revoke</button>
+										</form>
+									}
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+		<section class="section">
+			<div class="page-header">
+				<h2 class="section-title">Accounts</h2>
+				<nav class="filter-links" aria-label="Filter accounts">
+					for _, filter := range view.Filters {
+						if filter.Value == view.Filter {
+							<a class="filter-link filter-link-current" href={ templ.SafeURL("/admin/accounts?filter=" + filter.Value) } aria-current="page">{ filter.Label }</a>
+						} else {
+							<a class="filter-link" href={ templ.SafeURL("/admin/accounts?filter=" + filter.Value) }>{ filter.Label }</a>
+						}
+					}
+				</nav>
+			</div>
+			<div class="table-wrap">
+				<table class="data-table">
+					<thead>
+						<tr>
+							<th scope="col">Username</th>
+							<th scope="col">Role</th>
+							<th scope="col">Status</th>
+							<th scope="col">Sites / limit</th>
+							<th scope="col">Last login</th>
+							<th scope="col">Registered</th>
+						</tr>
+					</thead>
+					<tbody>
+						if len(view.Accounts) == 0 {
+							<tr class="empty-row">
+								<td colspan="6">No accounts.</td>
+							</tr>
+						}
+						for _, account := range view.Accounts {
+							<tr>
+								<td class="mono"><a href={ templ.SafeURL(accountPath(account.ID)) }>{ account.Username }</a></td>
+								<td>
+									if account.IsAdmin {
+										<span class="role-badge">admin</span>
+									} else {
+										user
+									}
+								</td>
+								<td>{ accountStatusText(account) }</td>
+								<td>
+									{ siteLimitText(account) }
+									if waitingForLimit(account) {
+										<span class="flag" title="Registered, waiting for a site limit">⚑ waiting</span>
+									}
+									if account.Blocked {
+										<span class="flag" title="Creating new sites is blocked">blocked</span>
+									}
+								</td>
+								<td>{ optionalTime(account.LastLoginAt) }</td>
+								<td>{ FormatTime(account.CreatedAt) }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+			<p class="muted">⚑ = registered, waiting for a site limit. Open a username for the profile.</p>
+		</section>
+	}
+}
+
+// newLinkPanel shows a one-time link with a warning that it won't be
+// shown again.
+templ newLinkPanel(title string, link NewLink, hint string) {
+	<section class="panel section" aria-live="polite">
+		<h2 class="section-title">{ title } (shown only once)</h2>
+		<p class="secret-text mono">{ link.URL }</p>
+		<p class="muted">Valid until { FormatTime(link.ExpiresAt) }. { hint }</p>
+	</section>
+}
+
+// AdminProfile is a user profile for admins: account facts, actions and
+// the usage of the account's sites (never their files, logs or settings).
+templ AdminProfile(page Page, view AdminProfileView) {
+	@layout(page) {
+		<p><a href="/admin/accounts">← Accounts</a></p>
+		<div class="page-header">
+			<h1 class="page-title mono">{ view.Account.Username }</h1>
+			<span>
+				if view.Account.IsAdmin {
+					<span class="role-badge">admin</span>
+				} else {
+					user
+				}
+				· { accountStatusText(view.Account) }
+			</span>
+		</div>
+		if view.Notice != "" {
+			<p class="notice" role="status">{ view.Notice }</p>
+		}
+		if view.ResetLink != nil {
+			@newLinkPanel("Reset link", *view.ResetLink, "Pass it on to the person directly. They choose a new password and set up 2FA again.")
+		}
+		<div class="panel-grid">
+			<section class="panel">
+				<h2 class="section-title">Account</h2>
+				<dl class="facts">
+					<dt>Registered</dt>
+					<dd>{ FormatTime(view.Account.CreatedAt) }</dd>
+					<dt>Last login</dt>
+					<dd>{ optionalTime(view.Account.LastLoginAt) }</dd>
+					<dt>Two-factor</dt>
+					<dd>
+						if view.TOTPEnabled {
+							On
+						} else {
+							Off
+						}
+						if view.ResetPending {
+							<span class="flag">reset link open</span>
+						}
+					</dd>
+					<dt>Sites / limit</dt>
+					<dd>{ siteLimitText(view.Account) }</dd>
+					<dt>New sites</dt>
+					<dd>
+						if view.Account.Blocked {
+							Blocked
+						} else {
+							Allowed
+						}
+					</dd>
+				</dl>
+			</section>
+			if view.Account.IsAdmin {
+				<section class="panel">
+					<h2 class="section-title">Actions</h2>
+					<p class="muted">Admin accounts have no actions here: they are managed in MySQL (see deploy/mysql/README.md), so one admin login can't lock out the others.</p>
+				</section>
+			} else {
+				<section class="panel">
+					<h2 class="section-title">Actions</h2>
+					@formError(view.ConfirmError)
+					<form class="filter-form section" method="post" action={ templ.SafeURL(accountPath(view.Account.ID) + "/limit") }>
+						@csrfField(page)
+						<label class="field-inline">
+							<span class="field-label">Site limit</span>
+							<input class="field-input field-number" type="number" name="maxSites" value={ view.LimitValue } min="0" max={ strconv.FormatUint(uint64(view.MaxSiteLimit), 10) } required/>
+						</label>
+						<button class="button button-secondary" type="submit">Save</button>
+					</form>
+					@fieldError(view.LimitErrors, "maxSites")
+					<form class="form section" method="post" action={ templ.SafeURL(accountPath(view.Account.ID) + "/block") }>
+						@csrfField(page)
+						if view.Account.Blocked {
+							<input type="hidden" name="blocked" value="false"/>
+							<button class="button button-secondary" type="submit">Allow new sites</button>
+						} else {
+							<input type="hidden" name="blocked" value="true"/>
+							<button class="button button-secondary" type="submit">Block new sites</button>
+						}
+						<p class="field-hint">A blocked account keeps full control of its existing sites.</p>
+					</form>
+					<form class="form section" method="post" action={ templ.SafeURL(accountPath(view.Account.ID) + "/reset") }>
+						@csrfField(page)
+						<label class="field-check">
+							<input type="checkbox" name="confirm" value="yes" required/>
+							<span>Clear the password and 2FA of <span class="mono">{ view.Account.Username }</span> and log them out everywhere</span>
+						</label>
+						<button class="button button-danger" type="submit">Reset password / 2FA</button>
+					</form>
+					if view.Account.Disabled {
+						<form class="form" method="post" action={ templ.SafeURL(accountPath(view.Account.ID) + "/enable") }>
+							@csrfField(page)
+							<button class="button button-secondary" type="submit">Enable account</button>
+						</form>
+					} else {
+						<form class="form" method="post" action={ templ.SafeURL(accountPath(view.Account.ID) + "/disable") }>
+							@csrfField(page)
+							<label class="field-check">
+								<input type="checkbox" name="confirm" value="yes" required/>
+								<span>Stop <span class="mono">{ view.Account.Username }</span> from logging in (their sites keep running)</span>
+							</label>
+							<button class="button button-danger" type="submit">Disable account</button>
+						</form>
+					}
+				</section>
+			}
+		</div>
+		<section class="section">
+			<div class="page-header">
+				<h2 class="section-title">Sites ({ siteLimitText(view.Account) })</h2>
+			</div>
+			<div class="table-wrap">
+				<table class="data-table">
+					<thead>
+						<tr>
+							<th scope="col">Name</th>
+							<th scope="col">Port</th>
+							<th scope="col">Status</th>
+							<th scope="col">CPU</th>
+							<th scope="col">Memory</th>
+							<th scope="col">Net rx/tx (Gbps)</th>
+							<th scope="col">Data</th>
+							<th scope="col">Uptime</th>
+							<th scope="col">Restarts</th>
+						</tr>
+					</thead>
+					<tbody>
+						if len(view.Sites) == 0 {
+							<tr class="empty-row">
+								<td colspan="9">No sites.</td>
+							</tr>
+						}
+						for _, site := range view.Sites {
+							<tr>
+								<td>{ site.Name }</td>
+								<td class="mono">{ site.Port }</td>
+								<td>
+									<span class={ siteStatusClass(site.Status) }>{ siteStatusText(site.Status) }</span>
+									if site.StoppedByAdmin {
+										<span class="flag">stopped by an admin</span>
+									}
+								</td>
+								<td class="muted">—</td>
+								<td class="muted">—</td>
+								<td class="muted">—</td>
+								<td>{ site.DataSize }</td>
+								<td>{ site.Uptime }</td>
+								<td>{ strconv.FormatUint(uint64(site.Restarts), 10) }</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+			<p class="muted">Files, logs and settings of a user's sites are private and never shown here.</p>
+		</section>
+	}
+}

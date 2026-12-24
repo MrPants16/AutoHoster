@@ -19,6 +19,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/audit"
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/db"
+	"github.com/mrpants16/autohoster/backend/internal/db/store"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/server"
 )
@@ -42,9 +43,9 @@ const defaultEnvFile string = ".env"
 // Invite link lifetimes.
 const (
 	defaultInviteExpiry time.Duration = 7 * 24 * time.Hour
-	minInviteExpiry     time.Duration = time.Hour
-	maxInviteExpiry     time.Duration = 30 * 24 * time.Hour
-	maxInviteLabelRunes int           = 100
+	minInviteExpiry     time.Duration = accounts.MinInviteLifetime
+	maxInviteExpiry     time.Duration = accounts.MaxInviteLifetime
+	maxInviteLabelRunes int           = accounts.MaxInviteLabelRunes
 )
 
 // Reset link lifetimes.
@@ -263,6 +264,7 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 		DB:             database,
 		SitesRoot:      settings.SitesRoot,
 		Accounts:       accountService,
+		Queries:        store.New(database),
 		Logger:         logger,
 	})
 	if err != nil {
