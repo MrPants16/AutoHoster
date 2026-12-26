@@ -22,7 +22,7 @@ and each account sees and manages only its own sites.
 | Templates | `templ` (typed Go templates) | Fallback: standard `html/template` |
 | Styling | Own small CSS, no framework | Clean, compact, data-dense tables; light/dark via `prefers-color-scheme`; **every value is a CSS variable** (§4.0) |
 | Charts | Server-rendered inline SVG sparklines (Go) | No JS chart library |
-| Docker control | Official Go SDK `github.com/docker/docker/client` | Talks to `/var/run/docker.sock` |
+| Docker control | Own small Engine API client `internal/dockerapi` (API v1.44, ~15 calls, exact allow-list) | Talks to docker-socket-proxy on `127.0.0.1:2375`, never the raw socket. Chosen over the official SDK, whose dependency tree is large (including OpenTelemetry) |
 | Compose | `docker compose` CLI via `os/exec` | Compose v2 Go library possible later; its API is not stable |
 | Domains / HTTPS for sites | **Out of scope:** handled by the owner's own reverse proxy | AutoHoster only serves each site on its assigned port |
 | Zero-downtime switching | Built-in Go port proxy (`net/http/httputil`), Phase 3 | No Caddy/Traefik dependency |
@@ -827,8 +827,14 @@ More types can be added later as templates (Go binary, Ruby/Puma, Java, .NET).
 **How the generated Dockerfile is used**
 - Templates are Go `text/template` files embedded in the binary.
 - The generated Dockerfile is **added to the build context stream** as
-  `.autohoster.Dockerfile` when calling the Docker SDK's `ImageBuild`. It is **never
-  written into the site's folder** on the NAS.
+  `.autohoster-dockerfile` (static sites also get `.autohoster-nginx.conf`) when
+  calling the Engine API's `/build`. The site's files go under `site/` in that
+  context. It is **never written into the site's folder** on the NAS, and the
+  `.autohoster-` prefix is reserved, so no site file can replace it.
+- The build context leaves out `.git`, reserved names, symlinks that point outside
+  the folder, and special files; owners are reset to root and modes to 0644/0755.
+- A failed build or health check keeps the previous container: it is stopped and
+  renamed during the swap and put back if the new one doesn't become healthy.
 - If the repo/folder has its own Dockerfile but a different type is selected, it is
   ignored. The form shows a hint: "This repo has a Dockerfile, choose Custom Dockerfile
   to use it".
@@ -873,7 +879,7 @@ type RuntimeAdapter interface {
 
 | Adapter | Build | Restart | Phase |
 |---|---|---|---|
-| `docker` | Docker SDK `ImageBuild` (generated or custom Dockerfile) | Container restart / swap | 1 |
+| `docker` | Engine API `/build` (generated or custom Dockerfile) | Container restart / swap | 1 |
 | `compose` | `docker compose build` | `docker compose up -d` | 4 |
 | `systemd` | Type's install/build commands on the host | `systemctl restart site-{id}` | 4 |
 | `pm2` | Type's install/build commands on the host | `pm2 reload site-{id}` | 4 |

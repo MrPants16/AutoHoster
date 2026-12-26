@@ -1,0 +1,33 @@
+# docker-socket-proxy for the AutoHoster executor (PLANNING.md §9.6).
+# Only the executor talks to it, on 127.0.0.1:2375 (AUTOHOSTER_DOCKER_HOST).
+# Start: docker compose -f deploy/docker/compose.yaml up -d
+services:
+  docker-socket-proxy:
+    # Pinned by digest; update on purpose.
+    image: tecnativa/docker-socket-proxy@sha256:2cfd6b651b35e7721f16a1c7920e2892ba1d24f534c66395881e3777b6335774
+    container_name: autohoster-docker-proxy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Areas the executor needs. Everything else (exec, volumes, swarm,
+      # secrets, plugins, system, commit, auth, events, …) stays denied.
+      PING: 1
+      VERSION: 1
+      POST: 1
+      BUILD: 1
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      # Loopback only: nothing on the network reaches it.
+      - "127.0.0.1:2375:2375"

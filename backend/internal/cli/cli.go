@@ -307,25 +307,6 @@ func openRuntimeDB(ctx context.Context, settings config.Config, logger *slog.Log
 // csrfKeyPurpose names the key for CSRF tokens derived from the master key.
 const csrfKeyPurpose string = "autohoster csrf v1"
 
-// runExecutor starts the job executor. Until ROADMAP Step 9 it only checks
-// the settings and waits for a stop signal.
-func (a *app) runExecutor(ctx context.Context, args []string) int {
-	if !a.parseNoFlags("executor", args) {
-		return exitUsage
-	}
-	var logger *slog.Logger
-	var code int
-	var ok bool
-	_, logger, code, ok = a.loadConfig(config.CommandExecutor)
-	if !ok {
-		return code
-	}
-	logger.Info("the executor is not built yet (ROADMAP Step 9); waiting for a stop signal")
-	<-ctx.Done()
-	logger.Info("stopped")
-	return exitOK
-}
-
 // defaultClientHost is the host part of the MySQL accounts: AutoHoster
 // connects from the same machine over TCP.
 const defaultClientHost string = "127.0.0.1"

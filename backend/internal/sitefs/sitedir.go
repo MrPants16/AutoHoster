@@ -126,6 +126,16 @@ func (d *SiteDir) FS() fs.FS {
 	return d.root.FS()
 }
 
+// Lstat describes a path in the folder without following a final symlink.
+func (d *SiteDir) Lstat(name string) (fs.FileInfo, error) {
+	return d.root.Lstat(name)
+}
+
+// Readlink returns a symlink's target as stored (not resolved).
+func (d *SiteDir) Readlink(name string) (string, error) {
+	return d.root.Readlink(name)
+}
+
 // Entry is one file or folder in a site folder.
 type Entry struct {
 	// Path is "/"-separated and relative to the site folder.

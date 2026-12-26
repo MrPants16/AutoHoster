@@ -10,7 +10,7 @@ import (
 )
 
 func TestEnsureCreatesPrivateFolder(t *testing.T) {
-	var dir string = t.TempDir()
+	var dir string = privateDir(t)
 	var store *Store
 	var err error
 	store, err = New(dir)
@@ -47,7 +47,7 @@ func TestEnsureCreatesPrivateFolder(t *testing.T) {
 }
 
 func TestEnsureRefusesBadPaths(t *testing.T) {
-	var dir string = t.TempDir()
+	var dir string = privateDir(t)
 	var store *Store
 	store, _ = New(dir)
 	if _, err := store.Ensure(0); !errors.Is(err, ErrInvalidSite) {
@@ -57,7 +57,7 @@ func TestEnsureRefusesBadPaths(t *testing.T) {
 		t.Errorf("Path(0): %v", err)
 	}
 	// Something else in the folder's place.
-	var outside string = t.TempDir()
+	var outside string = privateDir(t)
 	if err := os.Symlink(outside, filepath.Join(dir, "7")); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +86,7 @@ func TestEnsureRefusesBadPaths(t *testing.T) {
 }
 
 func TestSize(t *testing.T) {
-	var dir string = t.TempDir()
+	var dir string = privateDir(t)
 	var store *Store
 	store, _ = New(dir)
 	var size uint64
@@ -110,7 +110,7 @@ func TestSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A symlink to a big file outside is not counted (and not followed).
-	var outside string = t.TempDir()
+	var outside string = privateDir(t)
 	if err = os.WriteFile(filepath.Join(outside, "big"), make([]byte, 1<<20), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,4 +131,37 @@ func TestSize(t *testing.T) {
 	if _, err = store.Size(canceled, 3); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: %v", err)
 	}
+}
+
+func TestDataRootMustBePrivate(t *testing.T) {
+	var dir string = privateDir(t)
+	var store *Store
+	store, _ = New(dir)
+	if err := store.CheckRoot(); err != nil {
+		t.Fatalf("private root refused: %v", err)
+	}
+	for _, mode := range []fs.FileMode{0o750, 0o705, 0o777} {
+		if err := os.Chmod(dir, mode); err != nil { // #nosec G302 -- deliberately wrong modes under test
+			t.Fatal(err)
+		}
+		if _, err := store.Ensure(3); !errors.Is(err, ErrRootNotPrivate) {
+			t.Errorf("root %v: Ensure %v", mode, err)
+		}
+		if err := store.CheckRoot(); !errors.Is(err, ErrRootNotPrivate) {
+			t.Errorf("root %v: CheckRoot %v", mode, err)
+		}
+	}
+	if err := os.Chmod(dir, RootMode); err != nil { // #nosec G302 -- a folder needs x; 0700 is owner-only
+		t.Fatal(err)
+	}
+}
+
+// privateDir is a temporary folder with RootMode (t.TempDir makes 0755).
+func privateDir(t *testing.T) string {
+	t.Helper()
+	var dir string = t.TempDir()
+	if err := os.Chmod(dir, RootMode); err != nil { // #nosec G302 -- a folder needs x; 0700 is owner-only
+		t.Fatal(err)
+	}
+	return dir
 }

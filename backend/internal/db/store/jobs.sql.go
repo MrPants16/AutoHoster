@@ -7,18 +7,81 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"time"
 )
 
+const deleteOldJobs = `-- name: DeleteOldJobs :execrows
+DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at < ?
+`
+
+func (q *Queries) DeleteOldJobs(ctx context.Context, finishedBefore sql.NullTime) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteOldJobs, finishedBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const failStaleJobs = `-- name: FailStaleJobs :execrows
+UPDATE jobs SET status = 'failed', running_site_id = NULL, error = 'the executor stopped while running this job', finished_at = ?, locked_by = NULL
+WHERE status = 'running' AND locked_at < ? AND attempts >= ?
+`
+
+type FailStaleJobsParams struct {
+	Now         sql.NullTime
+	StaleBefore sql.NullTime
+	MaxAttempts uint32
+}
+
+// …unless they already used up their attempts.
+func (q *Queries) FailStaleJobs(ctx context.Context, arg FailStaleJobsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, failStaleJobs, arg.Now, arg.StaleBefore, arg.MaxAttempts)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const finishJob = `-- name: FinishJob :execrows
+UPDATE jobs SET status = ?, running_site_id = NULL, error = ?, finished_at = ?, locked_by = NULL
+WHERE id = ? AND status = 'running' AND locked_by = ?
+`
+
+type FinishJobParams struct {
+	Status   JobsStatus
+	Error    sql.NullString
+	Now      sql.NullTime
+	ID       uint64
+	LockedBy sql.NullString
+}
+
+func (q *Queries) FinishJob(ctx context.Context, arg FinishJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, finishJob,
+		arg.Status,
+		arg.Error,
+		arg.Now,
+		arg.ID,
+		arg.LockedBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const listJobsForSite = `-- name: ListJobsForSite :many
-SELECT id, action, status, created_at FROM jobs WHERE site_id = ? ORDER BY id
+SELECT id, action, status, attempts, error, created_at, finished_at FROM jobs WHERE site_id = ? ORDER BY id
 `
 
 type ListJobsForSiteRow struct {
-	ID        uint64
-	Action    JobsAction
-	Status    JobsStatus
-	CreatedAt time.Time
+	ID         uint64
+	Action     JobsAction
+	Status     JobsStatus
+	Attempts   uint32
+	Error      sql.NullString
+	CreatedAt  time.Time
+	FinishedAt sql.NullTime
 }
 
 func (q *Queries) ListJobsForSite(ctx context.Context, siteID uint64) ([]ListJobsForSiteRow, error) {
@@ -34,7 +97,10 @@ func (q *Queries) ListJobsForSite(ctx context.Context, siteID uint64) ([]ListJob
 			&i.ID,
 			&i.Action,
 			&i.Status,
+			&i.Attempts,
+			&i.Error,
 			&i.CreatedAt,
+			&i.FinishedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -49,6 +115,107 @@ func (q *Queries) ListJobsForSite(ctx context.Context, siteID uint64) ([]ListJob
 	return items, nil
 }
 
+const markJobRunning = `-- name: MarkJobRunning :execrows
+UPDATE jobs SET status = 'running', running_site_id = site_id, locked_by = ?, locked_at = ?,
+                attempts = attempts + 1, run_after = NULL
+WHERE id = ? AND status = 'pending'
+`
+
+type MarkJobRunningParams struct {
+	LockedBy sql.NullString
+	Now      sql.NullTime
+	ID       uint64
+}
+
+func (q *Queries) MarkJobRunning(ctx context.Context, arg MarkJobRunningParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markJobRunning, arg.LockedBy, arg.Now, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const nextJob = `-- name: NextJob :one
+SELECT j.id, j.site_id, j.action, j.deployment_id, j.attempts
+FROM jobs j
+WHERE j.status = 'pending'
+  AND (j.run_after IS NULL OR j.run_after <= ?)
+  AND j.id = (SELECT MIN(p.id) FROM jobs p WHERE p.site_id = j.site_id AND p.status IN ('pending', 'running'))
+ORDER BY j.id
+LIMIT 1
+FOR UPDATE SKIP LOCKED
+`
+
+type NextJobRow struct {
+	ID           uint64
+	SiteID       uint64
+	Action       JobsAction
+	DeploymentID *uint64
+	Attempts     uint32
+}
+
+// The oldest due job whose site has no older open job, locked for this
+// transaction. Jobs locked by another executor are skipped, not waited for.
+// Taking only the oldest open job of each site keeps a site's jobs in order.
+func (q *Queries) NextJob(ctx context.Context, now sql.NullTime) (NextJobRow, error) {
+	row := q.db.QueryRowContext(ctx, nextJob, now)
+	var i NextJobRow
+	err := row.Scan(
+		&i.ID,
+		&i.SiteID,
+		&i.Action,
+		&i.DeploymentID,
+		&i.Attempts,
+	)
+	return i, err
+}
+
+const openJobForSite = `-- name: OpenJobForSite :one
+SELECT id, action, status FROM jobs
+WHERE site_id = ? AND status IN ('pending', 'running')
+ORDER BY id LIMIT 1
+`
+
+type OpenJobForSiteRow struct {
+	ID     uint64
+	Action JobsAction
+	Status JobsStatus
+}
+
+// The oldest job of a site that hasn't finished, if any (the UI refuses a
+// second action while one is waiting or running).
+func (q *Queries) OpenJobForSite(ctx context.Context, siteID uint64) (OpenJobForSiteRow, error) {
+	row := q.db.QueryRowContext(ctx, openJobForSite, siteID)
+	var i OpenJobForSiteRow
+	err := row.Scan(&i.ID, &i.Action, &i.Status)
+	return i, err
+}
+
+const queueDeploymentJob = `-- name: QueueDeploymentJob :execlastid
+INSERT INTO jobs (site_id, action, deployment_id, created_at)
+VALUES (?, ?, ?, ?)
+`
+
+type QueueDeploymentJobParams struct {
+	SiteID       uint64
+	Action       JobsAction
+	DeploymentID *uint64
+	CreatedAt    time.Time
+}
+
+func (q *Queries) QueueDeploymentJob(ctx context.Context, arg QueueDeploymentJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, queueDeploymentJob,
+		arg.SiteID,
+		arg.Action,
+		arg.DeploymentID,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
+}
+
 const queueJob = `-- name: QueueJob :execlastid
 
 INSERT INTO jobs (site_id, action, created_at) VALUES (?, ?, ?)
@@ -60,11 +227,95 @@ type QueueJobParams struct {
 	CreatedAt time.Time
 }
 
-// Work queue between `serve` and `executor` (the executor comes in ROADMAP Step 9).
+// Work queue between `serve` and `executor` (PLANNING.md §2, ROADMAP Step 9).
 func (q *Queries) QueueJob(ctx context.Context, arg QueueJobParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, queueJob, arg.SiteID, arg.Action, arg.CreatedAt)
 	if err != nil {
 		return 0, err
 	}
 	return result.LastInsertId()
+}
+
+const releaseJob = `-- name: ReleaseJob :execrows
+UPDATE jobs SET status = 'pending', running_site_id = NULL, locked_by = NULL, locked_at = NULL, attempts = GREATEST(attempts, 1) - 1
+WHERE id = ? AND status = 'running' AND locked_by = ?
+`
+
+type ReleaseJobParams struct {
+	ID       uint64
+	LockedBy sql.NullString
+}
+
+// The executor stopped before the job finished: run it again, without
+// counting the interrupted attempt.
+func (q *Queries) ReleaseJob(ctx context.Context, arg ReleaseJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, releaseJob, arg.ID, arg.LockedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const renewJobLease = `-- name: RenewJobLease :execrows
+UPDATE jobs SET locked_at = ?
+WHERE id = ? AND status = 'running' AND locked_by = ?
+`
+
+type RenewJobLeaseParams struct {
+	Now      sql.NullTime
+	ID       uint64
+	LockedBy sql.NullString
+}
+
+func (q *Queries) RenewJobLease(ctx context.Context, arg RenewJobLeaseParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, renewJobLease, arg.Now, arg.ID, arg.LockedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const requeueStaleJobs = `-- name: RequeueStaleJobs :execrows
+UPDATE jobs SET status = 'pending', running_site_id = NULL, locked_by = NULL, locked_at = NULL
+WHERE status = 'running' AND locked_at < ? AND attempts < ?
+`
+
+type RequeueStaleJobsParams struct {
+	StaleBefore sql.NullTime
+	MaxAttempts uint32
+}
+
+// Jobs of an executor that died (its lease ran out) run again…
+func (q *Queries) RequeueStaleJobs(ctx context.Context, arg RequeueStaleJobsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, requeueStaleJobs, arg.StaleBefore, arg.MaxAttempts)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const retryJob = `-- name: RetryJob :execrows
+UPDATE jobs SET status = 'pending', running_site_id = NULL, error = ?, run_after = ?, locked_by = NULL, locked_at = NULL
+WHERE id = ? AND status = 'running' AND locked_by = ?
+`
+
+type RetryJobParams struct {
+	Error    sql.NullString
+	RunAfter sql.NullTime
+	ID       uint64
+	LockedBy sql.NullString
+}
+
+// Back to the queue, to run again after run_after.
+func (q *Queries) RetryJob(ctx context.Context, arg RetryJobParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, retryJob,
+		arg.Error,
+		arg.RunAfter,
+		arg.ID,
+		arg.LockedBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

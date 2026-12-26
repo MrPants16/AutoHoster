@@ -101,7 +101,7 @@ Details: [`PLANNING.md` §9](PLANNING.md#9-security).
 AutoHoster/
 ├── backend/            # Go module: cmd/autohoster, internal/* packages, tests
 │   └── ROUTES.md       # every HTTP route with inputs and responses
-├── deploy/             # systemd units, MySQL and storage setup guides, dev MySQL (compose)
+├── deploy/             # systemd units, MySQL, storage and Docker setup guides, dev MySQL (compose)
 ├── .env.example        # every setting; copy to .env
 ├── Makefile            # build, test, lint, vuln, dev database
 ├── PLANNING.md         # full design document
@@ -153,6 +153,7 @@ make dev-db-accounts                     # database + AutoHoster's two MySQL acc
 ./bin/autohoster migrate                 # create the tables
 make test-integration                    # database tests against a throwaway MySQL (Docker)
 ./bin/autohoster serve                   # the dashboard on AUTOHOSTER_LISTEN_ADDR
+./bin/autohoster executor                # builds and runs the sites (needs Docker, see below)
 ./bin/autohoster invite create --label me   # one-time sign-up link for the first account
 ```
 
@@ -165,7 +166,8 @@ address (buttons and forms only work from the origin in `AUTOHOSTER_BASE_URL`).
 `GET /healthz` on the same machine answers `ok` once MySQL is reachable and the sites
 root contains the marker file `.autohoster-root`
 ([`deploy/storage/README.md`](deploy/storage/README.md) sets up the site folders on a real
-server). After changing a `.templ` file or a
+server). The executor needs Docker behind docker-socket-proxy
+([`deploy/docker/README.md`](deploy/docker/README.md)). After changing a `.templ` file or a
 query, run `make generate` and commit the generated code.
 
 Run `make help` for every target and `./bin/autohoster help` for the commands.

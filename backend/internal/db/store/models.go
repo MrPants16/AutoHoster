@@ -734,17 +734,19 @@ type Invite struct {
 }
 
 type Job struct {
-	ID           uint64
-	SiteID       uint64
-	Action       JobsAction
-	DeploymentID *uint64
-	Status       JobsStatus
-	LockedBy     sql.NullString
-	LockedAt     sql.NullTime
-	Attempts     uint32
-	Error        sql.NullString
-	CreatedAt    time.Time
-	FinishedAt   sql.NullTime
+	ID            uint64
+	SiteID        uint64
+	Action        JobsAction
+	DeploymentID  *uint64
+	Status        JobsStatus
+	LockedBy      sql.NullString
+	LockedAt      sql.NullTime
+	Attempts      uint32
+	Error         sql.NullString
+	CreatedAt     time.Time
+	FinishedAt    sql.NullTime
+	RunAfter      sql.NullTime
+	RunningSiteID *uint64
 }
 
 type Session struct {

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Command is a subcommand of the autohoster binary. Each command needs a
@@ -101,6 +102,9 @@ type Config struct {
 
 	DockerHost string
 
+	// Executor holds the executor's settings (ROADMAP Steps 9–10).
+	Executor Executor
+
 	BackupDir          string
 	BackupAgeRecipient string
 
@@ -109,6 +113,19 @@ type Config struct {
 
 	// values holds the raw text of every setting, used for the summary.
 	values map[string]string
+}
+
+// Executor holds the executor's settings.
+type Executor struct {
+	Workers       int        // jobs run at the same time
+	SiteBindAddr  netip.Addr // address the sites' ports are published on
+	SiteMemoryMB  int        // memory limit per site container
+	SiteCPUs      float64    // CPU limit per site container
+	SitePids      int        // process limit per site container
+	BuildMemoryMB int        // memory limit of build steps
+	BuildTimeout  time.Duration
+	HealthTimeout time.Duration
+	GitCAFile     string // extra CA bundle for a self-hosted git server
 }
 
 // Problem is one invalid or missing setting.
@@ -282,6 +299,28 @@ func (c *Config) parse() []Problem {
 
 	c.DockerHost, err = parseDockerHost(c.values[KeyDockerHost])
 	add(KeyDockerHost, err)
+	c.Executor.Workers, err = parseIntRange(c.values[KeyExecutorWorkers], 1, 16)
+	add(KeyExecutorWorkers, err)
+	c.Executor.SiteBindAddr, err = parseBindAddr(c.values[KeySiteBindAddr])
+	add(KeySiteBindAddr, err)
+	c.Executor.SiteMemoryMB, err = parseIntRange(c.values[KeySiteMemoryMB], 32, 262144)
+	add(KeySiteMemoryMB, err)
+	c.Executor.SiteCPUs, err = parseCPUs(c.values[KeySiteCPUs])
+	add(KeySiteCPUs, err)
+	c.Executor.SitePids, err = parseIntRange(c.values[KeySitePids], 16, 65536)
+	add(KeySitePids, err)
+	c.Executor.BuildMemoryMB, err = parseIntRange(c.values[KeyBuildMemoryMB], 256, 262144)
+	add(KeyBuildMemoryMB, err)
+	var minutes int
+	minutes, err = parseIntRange(c.values[KeyBuildTimeoutMin], 1, 240)
+	add(KeyBuildTimeoutMin, err)
+	c.Executor.BuildTimeout = time.Duration(minutes) * time.Minute
+	var seconds int
+	seconds, err = parseIntRange(c.values[KeyHealthTimeoutSec], 5, 600)
+	add(KeyHealthTimeoutSec, err)
+	c.Executor.HealthTimeout = time.Duration(seconds) * time.Second
+	c.Executor.GitCAFile, err = parsePath(c.values[KeyGitCAFile])
+	add(KeyGitCAFile, err)
 
 	c.BackupDir, err = parsePath(c.values[KeyBackupDir])
 	add(KeyBackupDir, err)
@@ -560,6 +599,39 @@ func parsePath(raw string) (string, error) {
 		return "", errors.New("must not be /")
 	}
 	return raw, nil
+}
+
+// parseIntRange parses a whole number between low and high.
+func parseIntRange(raw string, low int, high int) (int, error) {
+	var value int
+	var err error
+	value, err = strconv.Atoi(raw)
+	if err != nil || value < low || value > high {
+		return 0, fmt.Errorf("must be a whole number from %d to %d", low, high)
+	}
+	return value, nil
+}
+
+// parseCPUs parses a CPU limit such as 0.5 or 2.
+func parseCPUs(raw string) (float64, error) {
+	var value float64
+	var err error
+	value, err = strconv.ParseFloat(raw, 64)
+	if err != nil || value < 0.1 || value > 256 {
+		return 0, errors.New("must be a number of CPUs from 0.1 to 256, e.g. 1 or 0.5")
+	}
+	return value, nil
+}
+
+// parseBindAddr parses the IP address the sites' ports are published on.
+func parseBindAddr(raw string) (netip.Addr, error) {
+	var addr netip.Addr
+	var err error
+	addr, err = netip.ParseAddr(raw)
+	if err != nil || addr.Zone() != "" {
+		return netip.Addr{}, errors.New("must be an IP address, e.g. 0.0.0.0 (all interfaces) or the LAN address the reverse proxy connects to")
+	}
+	return addr, nil
 }
 
 // parseDockerHost checks the address of the docker-socket-proxy.

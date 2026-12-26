@@ -20,6 +20,15 @@ const (
 	KeySitesRoot          string = "AUTOHOSTER_SITES_ROOT"
 	KeyDataRoot           string = "AUTOHOSTER_DATA_ROOT"
 	KeyDockerHost         string = "AUTOHOSTER_DOCKER_HOST"
+	KeyExecutorWorkers    string = "AUTOHOSTER_EXECUTOR_WORKERS"
+	KeySiteBindAddr       string = "AUTOHOSTER_SITE_BIND_ADDR"
+	KeySiteMemoryMB       string = "AUTOHOSTER_SITE_MEMORY_MB"
+	KeySiteCPUs           string = "AUTOHOSTER_SITE_CPUS"
+	KeySitePids           string = "AUTOHOSTER_SITE_PIDS"
+	KeyBuildMemoryMB      string = "AUTOHOSTER_BUILD_MEMORY_MB"
+	KeyBuildTimeoutMin    string = "AUTOHOSTER_BUILD_TIMEOUT_MIN"
+	KeyHealthTimeoutSec   string = "AUTOHOSTER_HEALTH_TIMEOUT_SEC"
+	KeyGitCAFile          string = "AUTOHOSTER_GIT_CA_FILE"
 	KeyBackupDir          string = "AUTOHOSTER_BACKUP_DIR"
 	KeyBackupAgeRecipient string = "AUTOHOSTER_BACKUP_AGE_RECIPIENT"
 	KeyLogLevel           string = "AUTOHOSTER_LOG_LEVEL"
@@ -57,6 +66,15 @@ var allKeys []keySpec = []keySpec{
 	{name: KeySitesRoot},
 	{name: KeyDataRoot, defaultValue: "/var/lib/autohoster/data"},
 	{name: KeyDockerHost, defaultValue: "tcp://127.0.0.1:2375"},
+	{name: KeyExecutorWorkers, defaultValue: "2"},
+	{name: KeySiteBindAddr, defaultValue: "0.0.0.0"},
+	{name: KeySiteMemoryMB, defaultValue: "512"},
+	{name: KeySiteCPUs, defaultValue: "1"},
+	{name: KeySitePids, defaultValue: "256"},
+	{name: KeyBuildMemoryMB, defaultValue: "2048"},
+	{name: KeyBuildTimeoutMin, defaultValue: "20"},
+	{name: KeyHealthTimeoutSec, defaultValue: "60"},
+	{name: KeyGitCAFile},
 	{name: KeyBackupDir},
 	{name: KeyBackupAgeRecipient},
 	{name: KeyLogLevel, defaultValue: "info"},
@@ -73,7 +91,9 @@ var commandKeys map[Command][]string = map[Command][]string{
 	},
 	CommandExecutor: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
-		KeyMasterKey, KeySitesRoot, KeyDataRoot, KeyDockerHost, KeyLogLevel, KeyLogFormat,
+		KeyMasterKey, KeySitesRoot, KeyDataRoot, KeyDockerHost, KeyExecutorWorkers,
+		KeySiteBindAddr, KeySiteMemoryMB, KeySiteCPUs, KeySitePids, KeyBuildMemoryMB, KeyBuildTimeoutMin,
+		KeyHealthTimeoutSec, KeyGitCAFile, KeyLogLevel, KeyLogFormat,
 	},
 	CommandMigrate: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS, KeyDBTLSCAFile,

@@ -57,7 +57,10 @@ sudo install -d -m 0700 -o autohoster -g autohoster /var/lib/autohoster/data
 ```
 
 AutoHoster creates one folder per site in it (`/var/lib/autohoster/data/<siteId>/`,
-mode `0700`). It must be on the local disk: databases and SQLite files on a network
+mounted into the site's container at `/data`). The site folders are mode `0777`,
+because the container runs as its own user (uid 10001), never as `autohoster`.
+That is only safe because the data folder itself is `0700`: the executor refuses to
+start if it is reachable by other users. It must be on the local disk: databases and SQLite files on a network
 share risk corruption. Nobody browses these folders in the dashboard; AutoHoster only
 measures their size.
 

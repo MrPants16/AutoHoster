@@ -240,34 +240,52 @@ matter. AutoHoster only sees `AUTOHOSTER_SITES_ROOT` from `.env`.
 **Done when:** tests show paths can't escape `SITES_ROOT` (including `..` and symlinks)
 and jobs refuse to run when the NAS isn't mounted.
 
-### Step 9 — Executor & job queue
+### Step 9 — Executor & job queue ✔ (code; the Docker setup is yours)
 **Goal:** the server queues work and the executor does it. (§2)
 
-- [ ] Job claiming with `FOR UPDATE SKIP LOCKED`, one running job per site, retries
-- [ ] Executor main loop, graceful shutdown, executor ID
-- [ ] Docker client through **docker-socket-proxy** (only allowed API calls)
-- [ ] Job types wired up (`deploy`, `rebuild`, `check`, `start`, `stop`, `restart`) with stubs
+- [x] Job claiming with `FOR UPDATE SKIP LOCKED`, one running job per site, retries
+      (a site's jobs run in order; MySQL itself refuses a second running job of a
+      site through a unique `running_site_id`; up to 3 attempts with a growing delay,
+      `Permanent` errors fail at once; leases renewed while a job runs, jobs of a dead
+      executor are taken over when the lease runs out)
+- [x] Executor main loop, graceful shutdown, executor ID (`host-pid-random`; on a stop
+      signal no new jobs, running ones get 60 s, the rest go back to the queue
+      without counting the attempt)
+- [x] Docker client through **docker-socket-proxy** (only allowed API calls): own
+      client `internal/dockerapi` with an exact allow-list, never a privileged
+      container; proxy config in [`deploy/docker/`](deploy/docker/README.md)
+- [x] Job types wired up (`deploy`, `rebuild`, `check`, `start`, `stop`, `restart`),
+      with the real pipeline from Step 10
+- [ ] **On your server:** install Docker, start docker-socket-proxy
+      ([`deploy/docker/README.md`](deploy/docker/README.md))
 
 **Done when:** a job queued by the server is picked up, run and marked done by the
-executor; two executors never run the same job (tested).
+executor; two executors never run the same job (tested: 3 executors × 4 workers,
+200 jobs on 10 sites, each runs once, in order, never two of one site at once).
 
-### Step 10 — Site types & builds
+### Step 10 — Site types & builds ✔
 **Goal:** every Phase 1 site type builds and runs securely. (§5, §6.1, §9.5, §9.6)
 
-- [ ] `gitops`: hardened `git clone` / `fetch` / `reset --hard` (no shell, safe
-      protocols, timeouts)
-- [ ] Dockerfile templates: Static, Python — Gunicorn, Python — Uvicorn, Node.js;
-      plus Custom Dockerfile
-- [ ] Type settings validation (app entry regex, safe command characters, exec form)
-- [ ] Build context streamed as tar with `.autohoster.Dockerfile` injected; image tag
+- [x] `gitops`: hardened `git clone` / `fetch` / `reset --hard` (no shell, only https
+      and ssh, no hooks, no credential helpers, no redirects, the remote URL always
+      from the database, timeouts). SSH repositories need deploy keys (Phase 2); until
+      then only public `https://` repositories can be used
+- [x] Dockerfile templates: Static, Python — Gunicorn, Python — Uvicorn, Node.js;
+      plus Custom Dockerfile (base images pinned by digest: Python 3.12–3.15,
+      Node.js 22/24/26, nginx 1.30)
+- [x] Type settings validation (app entry regex, safe command characters, exec form)
+- [x] Build context streamed as tar with `.autohoster-dockerfile` injected; image tag
       `site-{id}:{sha}` / `site-{id}:local-<time>`
-- [ ] Container run options: non-root, `cap-drop=ALL`, `no-new-privileges`,
-      CPU/memory/PID limits, own network, port published, `/data` mounted, read-only root
-      where possible
-- [ ] Health check after start; deployment record + build log lines
+- [x] Container run options: non-root, `cap-drop=ALL`, `no-new-privileges`,
+      CPU/memory/PID limits (from `.env`), own network, port published, `/data`
+      mounted, read-only root where possible
+- [x] Health check after start; deployment record + build log lines; a failed
+      build or health check keeps the previous container running
 
 **Done when:** an integration test deploys a sample app of each type from a test repo
-and from a plain folder, and each answers on its port.
+and from a plain folder, and each answers on its port. ✔ (`TestEverySiteTypeDeploys`,
+`TestUpdatesAndControls`: also check-for-update, failed builds, rollback on a failed
+health check, stop/start/restart, port change, missing NAS mount)
 
 ### Step 11 — Sites UI
 **Goal:** users can host and run sites from the dashboard. (§4.1–§4.3, ROUTES §2–§3)

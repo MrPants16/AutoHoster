@@ -132,13 +132,13 @@ func TestServeFailsWithoutDatabase(t *testing.T) {
 	}
 }
 
-func TestExecutorStopsOnSignal(t *testing.T) {
-	var ctx context.Context
-	var cancel context.CancelFunc
-	ctx, cancel = context.WithCancel(context.Background())
-	cancel()
-	var result runResult = runCLI(ctx, validEnviron(t), "--env-file", noEnvFile, "executor")
-	if result.code != exitOK {
+// TestExecutorFailsWithoutDatabase: the executor needs MySQL before it
+// touches Docker. (Stopping on a signal is tested with a real database in
+// test/integration/executor_test.go.)
+func TestExecutorFailsWithoutDatabase(t *testing.T) {
+	var environ []string = append(validEnviron(t), "AUTOHOSTER_DB_PORT=1", "AUTOHOSTER_DB_TLS=off")
+	var result runResult = runCLI(context.Background(), environ, "--env-file", noEnvFile, "executor")
+	if result.code != exitError || !strings.Contains(result.stderr, "connect to MySQL") {
 		t.Errorf("code %d, stderr %q", result.code, result.stderr)
 	}
 }
@@ -187,10 +187,9 @@ func TestEnvFileIsRead(t *testing.T) {
 	var cancel context.CancelFunc
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
+	// The canceled context stops the executor right after the settings
+	// are loaded (it can't reach MySQL); only the log format matters here.
 	var result runResult = runCLI(ctx, nil, "--env-file", envFile, "executor")
-	if result.code != exitOK {
-		t.Fatalf("code %d, stderr %q", result.code, result.stderr)
-	}
 	if !strings.Contains(result.stderr, `"msg":"settings loaded"`) {
 		t.Errorf("expected JSON logs from the file setting, got %q", result.stderr)
 	}

@@ -16,15 +16,24 @@ import (
 	"strconv"
 )
 
-// FolderMode keeps a data folder private to its owner (the site container's
-// user once Docker user-namespace remapping is set up, ROADMAP Step 15).
-const FolderMode fs.FileMode = 0o700
+// FolderMode lets the site's container write its data folder: the
+// container runs as its own user (uid 10001 for generated images, any uid
+// for Custom Dockerfile, shifted again by user-namespace remapping), never
+// as the AutoHoster user. That is safe only because the data root itself
+// must be private (RootMode): nobody but AutoHoster and root can reach a
+// site folder on the host, and each container sees only its own folder.
+const FolderMode fs.FileMode = 0o777
+
+// RootMode is the most the data root may allow: owner only.
+const RootMode fs.FileMode = 0o700
 
 var (
 	// ErrNoDataRoot means AUTOHOSTER_DATA_ROOT doesn't exist.
 	ErrNoDataRoot error = errors.New("the data folder (AUTOHOSTER_DATA_ROOT) doesn't exist")
 	// ErrNotAFolder means a site's data path is a file or symlink.
 	ErrNotAFolder error = errors.New("the site's data path is not a plain folder")
+	// ErrRootNotPrivate means the data root can be reached by other users.
+	ErrRootNotPrivate error = errors.New("the data folder (AUTOHOSTER_DATA_ROOT) must be mode 0700: other users could reach the sites' data")
 	// ErrInvalidSite means the site id is 0.
 	ErrInvalidSite error = errors.New("invalid site id")
 )
@@ -61,7 +70,7 @@ func (s *Store) Path(siteID uint64) (string, error) {
 	return filepath.Join(s.path, folder), nil
 }
 
-// open opens the data root.
+// open opens the data root and checks that it is private.
 func (s *Store) open() (*os.Root, error) {
 	var root *os.Root
 	var err error
@@ -72,10 +81,31 @@ func (s *Store) open() (*os.Root, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open data root: %w", err)
 	}
+	var info fs.FileInfo
+	info, err = root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("check data root: %w", err)
+	}
+	if info.Mode().Perm()&^RootMode != 0 {
+		_ = root.Close()
+		return nil, ErrRootNotPrivate
+	}
 	return root, nil
 }
 
-// Ensure creates a site's data folder (mode 0700) if it doesn't exist and
+// CheckRoot reports whether the data root exists and is private.
+func (s *Store) CheckRoot() error {
+	var root *os.Root
+	var err error
+	root, err = s.open()
+	if err != nil {
+		return err
+	}
+	return root.Close()
+}
+
+// Ensure creates a site's data folder (FolderMode) if it doesn't exist and
 // returns its path. An existing folder is kept as it is, apart from its
 // mode; a file or symlink in its place is refused.
 func (s *Store) Ensure(siteID uint64) (string, error) {
@@ -105,7 +135,7 @@ func (s *Store) Ensure(siteID uint64) (string, error) {
 		return "", ErrNotAFolder
 	}
 	// Mkdir applies the umask; set the mode exactly.
-	err = root.Chmod(folder, FolderMode)
+	err = root.Chmod(folder, FolderMode) // #nosec G302 -- the container's user must write; the root is 0700 (see FolderMode)
 	if err != nil {
 		return "", fmt.Errorf("set data folder mode: %w", err)
 	}
