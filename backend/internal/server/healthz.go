@@ -4,15 +4,15 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/mrpants16/autohoster/backend/internal/sitefs"
 )
 
 // SitesRootMarker is the file that must exist in AUTOHOSTER_SITES_ROOT. If it
 // is missing, the NAS share is probably not mounted and the folder is the
 // empty mount point (PLANNING.md §3).
-const SitesRootMarker string = ".autohoster-root"
+const SitesRootMarker string = sitefs.Marker
 
 // healthCheckTimeout bounds the database ping.
 const healthCheckTimeout time.Duration = 2 * time.Second
@@ -61,16 +61,14 @@ func isDirectLocalRequest(r *http.Request) bool {
 	return addrPort.Addr().Unmap().IsLoopback()
 }
 
-// sitesRootMounted reports whether the marker file exists in the sites root.
+// sitesRootMounted reports whether the marker file exists in the sites
+// root: the same check every job runs first.
 func sitesRootMounted(sitesRoot string) bool {
-	if sitesRoot == "" {
-		return false
-	}
-	var info os.FileInfo
+	var root *sitefs.Root
 	var err error
-	info, err = os.Stat(filepath.Join(sitesRoot, SitesRootMarker))
+	root, err = sitefs.New(sitesRoot)
 	if err != nil {
 		return false
 	}
-	return info.Mode().IsRegular()
+	return root.CheckMounted() == nil
 }

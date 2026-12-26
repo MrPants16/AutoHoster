@@ -18,6 +18,7 @@ import (
 
 	"github.com/mrpants16/autohoster/backend/internal/accounts"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/ratelimit"
 	"github.com/mrpants16/autohoster/backend/internal/web"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
@@ -69,7 +70,10 @@ type Options struct {
 	Accounts *accounts.Service
 	// Queries reads sites for loadOwnSite. Nil only in tests without a database.
 	Queries *store.Queries
-	Logger  *slog.Logger
+	// Ports is the port range and port assignment. Nil only in tests without
+	// a database.
+	Ports  *ports.Service
+	Logger *slog.Logger
 }
 
 // Server holds the dashboard and webhook handlers.
@@ -200,6 +204,9 @@ func (s *Server) dashboardRoutes() http.Handler {
 			admin.Get("/accounts", s.handleAdminAccounts)
 			admin.With(s.requireReauth("/admin/accounts")).Post("/invites", s.handleCreateInvite)
 			admin.Post("/invites/{inviteID}/revoke", s.handleRevokeInvite)
+			admin.Get("/settings", s.handleSettings)
+			admin.With(s.requireReauth("/admin/settings")).Post("/settings/port-range", s.handleSetPortRange)
+			admin.With(s.requireReauth("/admin/settings")).Post("/settings/port-range/reassign", s.handleReassignPorts)
 			admin.Route("/accounts/{userID}", func(profile chi.Router) {
 				var reauth func(http.Handler) http.Handler = s.requireReauthFor(profilePathOf)
 				profile.Get("/", s.handleAdminProfile)

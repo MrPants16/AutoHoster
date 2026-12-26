@@ -204,27 +204,38 @@ lockout, expired invites, session timeout, CSRF and reset links.
 **Done when:** an admin can invite, set limits, block, reset and disable users; a
 non-admin gets 404 on every `/admin` route (tested).
 
-### Step 7 — Settings & ports
+### Step 7 — Settings & ports ✔
 **Goal:** the port range exists and ports are handed out safely. (§4.4)
 
-- [ ] Settings page: port range with validation and used/free counts
-- [ ] Port assignment inside one transaction (lowest free, deny-list, `UNIQUE` guard)
-- [ ] Shrinking the range: list affected sites + reassign
-- [ ] Concurrency test: parallel site creations never get the same port
+- [x] Settings page: port range with validation and used/free counts (admins only,
+      changes need re-auth and are audited)
+- [x] Port assignment inside one transaction (lowest free, deny-list, `UNIQUE` guard):
+      `ports.Service.Assign` locks the settings row; the deny-list holds 22, 80, 443,
+      3306, 2375/2376 plus the dashboard, webhook, MySQL and Docker API ports from `.env`
+- [x] Shrinking the range: list affected sites (name, port, owner) + reassign in one
+      transaction; running sites get a `restart` job (the executor runs it from Step 9),
+      owners see the move in their audit log
+- [x] Concurrency test: 40 parallel site creations for 30 free ports: every port once,
+      10 clean "no free ports" refusals; two requests for the same port: one wins
 
 **Done when:** port assignment tests pass, including the concurrency test.
 
-### Step 8 — Site storage
+### Step 8 — Site storage ✔ (code; the server setup is yours)
 **Goal:** safe access to the site folders and the persistent data folders. (§3, §3.1)
 
 The NAS is already mounted as a folder on the Ubuntu server, so the type of NAS doesn't
 matter. AutoHoster only sees `AUTOHOSTER_SITES_ROOT` from `.env`.
 
-- [ ] **Server setup (manual):** put the `.autohoster-root` marker file in the sites root,
-      give the AutoHoster user write access to it, `RequiresMountsFor` in systemd
-- [ ] `sitefs`: folder name rules, path containment, marker-file mount check
-- [ ] `os.Root`-based file helpers (used by builds and the Files panel)
-- [ ] `sitedata`: create `/var/lib/autohoster/data/<siteId>/` (`0700`), measure size
+- [ ] **Server setup (manual, on your server):** follow
+      [`deploy/storage/README.md`](deploy/storage/README.md): marker file on the share,
+      write access for the `autohoster` user, data folder, `RequiresMountsFor`
+- [x] `sitefs`: folder name rules, path containment, marker-file mount check before every
+      operation, site folders that are symlinks refused
+- [x] `os.Root`-based file helpers (used by builds and the Files panel): path rules of
+      §9.9, atomic `WriteFile` with a size limit, `List` without following symlinks,
+      `Remove`, `MkdirAll`, read-only `FS` for build contexts
+- [x] `sitedata`: create `/var/lib/autohoster/data/<siteId>/` (`0700`), measure size
+      (regular files only, symlinks not followed)
 
 **Done when:** tests show paths can't escape `SITES_ROOT` (including `..` and symlinks)
 and jobs refuse to run when the NAS isn't mounted.

@@ -316,7 +316,7 @@ func TestCSRFChecks(t *testing.T) {
 		{name: "fetch metadata same-origin", cookie: cookie, origin: testOrigin, fetchSite: "same-origin", header: token, wantStatus: http.StatusOK},
 		{name: "origin case-insensitive", cookie: cookie, origin: "HTTPS://AUTOHOSTER.TEST", header: token, wantStatus: http.StatusOK},
 		{name: "no token", cookie: cookie, origin: testOrigin, wantStatus: http.StatusForbidden},
-		{name: "wrong token", cookie: cookie, origin: testOrigin, header: token[:len(token)-1] + "A", wantStatus: http.StatusForbidden},
+		{name: "wrong token", cookie: cookie, origin: testOrigin, header: changedFirstChar(token), wantStatus: http.StatusForbidden},
 		{name: "token of another browser", cookie: otherCookie, origin: testOrigin, header: token, wantStatus: http.StatusForbidden},
 		{name: "no cookie", origin: testOrigin, header: token, wantStatus: http.StatusForbidden},
 		{name: "no origin", cookie: cookie, header: token, wantStatus: http.StatusForbidden},
@@ -563,4 +563,14 @@ func waitForStatus(t *testing.T, client *http.Client, address string) int {
 	}
 	t.Fatalf("%s never answered", address)
 	return 0
+}
+
+// changedFirstChar returns the token with a different first character, so
+// it is always wrong (changing the last character to a fixed letter left it
+// unchanged whenever it already ended in that letter).
+func changedFirstChar(token string) string {
+	if token[0] == 'A' {
+		return "B" + token[1:]
+	}
+	return "A" + token[1:]
 }

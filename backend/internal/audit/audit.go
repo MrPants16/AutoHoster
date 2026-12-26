@@ -34,6 +34,9 @@ const (
 	ActionAccountUnblock    string = "account_unblock"
 	ActionAccountDisable    string = "account_disable"
 	ActionAccountEnable     string = "account_enable"
+	ActionPortRangeChange   string = "port_range_change"
+	ActionPortsReassign     string = "ports_reassign"
+	ActionSitePortChange    string = "site_port_change"
 )
 
 // AccountActions are the account-level events admins see for every account
@@ -42,6 +45,7 @@ var AccountActions []string = []string{
 	ActionInviteCreate, ActionRegister, ActionLoginOK, ActionLoginFail,
 	ActionResetLinkCreate, ActionResetComplete, ActionInviteRevoke, ActionAccountLimit,
 	ActionAccountBlock, ActionAccountUnblock, ActionAccountDisable, ActionAccountEnable,
+	ActionPortRangeChange, ActionPortsReassign,
 }
 
 // AllActions lists every action, for the audit page's filter.
@@ -50,11 +54,17 @@ var AllActions []string = []string{
 	ActionLogout, ActionReauthOK, ActionReauthFail, ActionPasswordChange, ActionTOTPReset,
 	ActionSessionRevoke, ActionSessionsRevokeAll, ActionResetLinkCreate, ActionResetComplete,
 	ActionInviteRevoke, ActionAccountLimit, ActionAccountBlock, ActionAccountUnblock,
-	ActionAccountDisable, ActionAccountEnable,
+	ActionAccountDisable, ActionAccountEnable, ActionPortRangeChange, ActionPortsReassign,
+	ActionSitePortChange,
 }
 
 // SourceCLI is the "IP" of entries made with the autohoster command line.
 const SourceCLI string = "cli"
+
+// SourceAdmin is the "IP" of entries in an account's log about something an
+// admin did to it (e.g. moved a site to another port): the account learns
+// that an admin acted, never the admin's address.
+const SourceAdmin string = "admin"
 
 // maxIPLength is the size of the ip column.
 const maxIPLength int = 45
@@ -66,7 +76,7 @@ type Entry struct {
 	UserID *uint64
 	Action string
 	SiteID *uint64
-	// IP is the client address, or SourceCLI.
+	// IP is the client address, SourceCLI or SourceAdmin.
 	IP string
 	// Detail is stored as JSON. It must never contain secrets, passwords,
 	// tokens or file paths of other users' sites.

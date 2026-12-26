@@ -20,6 +20,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/db"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/server"
 )
@@ -265,6 +266,7 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 		SitesRoot:      settings.SitesRoot,
 		Accounts:       accountService,
 		Queries:        store.New(database),
+		Ports:          ports.New(ports.Options{DB: database, Policy: PortPolicy(settings)}),
 		Logger:         logger,
 	})
 	if err != nil {
@@ -592,6 +594,18 @@ func (a *app) notBuiltYet(command config.Command, feature string, step int) int 
 	}
 	logger.Error(fmt.Sprintf("%s are not built yet (ROADMAP Step %d); nothing was changed", feature, step))
 	return exitError
+}
+
+// PortPolicy is the port deny-list for these settings: the base ports plus
+// AutoHoster's own (dashboard, webhook listener, MySQL, Docker API), so no
+// site is ever given one of them.
+func PortPolicy(settings config.Config) ports.Policy {
+	return ports.NewPolicy(map[uint16]string{
+		ports.PortOf(settings.ListenAddr):        "AutoHoster dashboard",
+		ports.PortOf(settings.WebhookListenAddr): "AutoHoster webhooks",
+		settings.Database.Port:                   "MySQL",
+		ports.PortOf(settings.DockerHost):        "Docker API",
+	})
 }
 
 // validateInviteLabel checks the label of an invite link.

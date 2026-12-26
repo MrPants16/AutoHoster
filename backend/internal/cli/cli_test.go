@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mrpants16/autohoster/backend/internal/config"
+	"github.com/mrpants16/autohoster/backend/internal/ports"
 )
 
 // runResult holds what one Run call printed and returned.
@@ -233,5 +236,20 @@ func TestAccountsSQL(t *testing.T) {
 	result = runCLI(context.Background(), append(environ, "AUTOHOSTER_DB_PASSWORD=it's-a-long-password"), "--env-file", noEnvFile, "accounts-sql")
 	if result.code != exitConfig || result.stdout != "" {
 		t.Errorf("a password with a quote must be refused: code %d, stdout %q", result.code, result.stdout)
+	}
+}
+
+func TestPortPolicyDeniesOwnPorts(t *testing.T) {
+	var settings config.Config = config.Config{
+		ListenAddr:        "127.0.0.1:8080",
+		WebhookListenAddr: "0.0.0.0:8443",
+		DockerHost:        "tcp://127.0.0.1:2385",
+		Database:          config.Database{Port: 3307},
+	}
+	var policy ports.Policy = PortPolicy(settings)
+	for _, port := range []uint16{8080, 8443, 2385, 3307, 22, 3306} {
+		if _, denied := policy.Denied(port); !denied {
+			t.Errorf("port %d not deny-listed", port)
+		}
 	}
 }

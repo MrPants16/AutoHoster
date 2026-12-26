@@ -325,3 +325,50 @@ func siteStatusClass(status string) string {
 	}
 	return "status-pill status-" + status
 }
+
+// PortSiteRow is a site on the Settings page: name, owner and port only.
+type PortSiteRow struct {
+	Name    string
+	Owner   string
+	Port    uint16
+	NewPort uint16
+	// RestartQueued is set after a reassign for sites that weren't stopped.
+	RestartQueued bool
+}
+
+// SettingsView is the admin Settings page.
+type SettingsView struct {
+	// Range is the current range as text, "" when none is set.
+	Range     string
+	InRange   int
+	Outside   int
+	Free      int
+	UpdatedAt time.Time
+	UpdatedBy string
+	// Denied lists the ports never given to a site.
+	Denied string
+	// Start and End are the form's values.
+	Start  string
+	End    string
+	Errors map[string]string
+	Notice string
+	// Blocked lists the sites outside a requested range (the range was not
+	// saved); BlockedRange is that range.
+	Blocked      []PortSiteRow
+	BlockedRange string
+	// Moved lists the sites a reassign just moved.
+	Moved []PortSiteRow
+}
+
+// portText shows a port number.
+func portText(port uint16) string {
+	return strconv.FormatUint(uint64(port), 10)
+}
+
+// ownerText shows a site's owner, or a dash for archived sites.
+func ownerText(owner string) string {
+	if owner == "" {
+		return "—"
+	}
+	return owner
+}

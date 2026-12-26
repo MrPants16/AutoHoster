@@ -101,7 +101,7 @@ Details: [`PLANNING.md` §9](PLANNING.md#9-security).
 AutoHoster/
 ├── backend/            # Go module: cmd/autohoster, internal/* packages, tests
 │   └── ROUTES.md       # every HTTP route with inputs and responses
-├── deploy/             # systemd units, MySQL setup guide, dev MySQL (compose)
+├── deploy/             # systemd units, MySQL and storage setup guides, dev MySQL (compose)
 ├── .env.example        # every setting; copy to .env
 ├── Makefile            # build, test, lint, vuln, dev database
 ├── PLANNING.md         # full design document
@@ -163,7 +163,9 @@ Make your account admin with one SQL statement afterwards
 For a local dashboard set `AUTOHOSTER_BASE_URL=http://localhost:8080` and open exactly that
 address (buttons and forms only work from the origin in `AUTOHOSTER_BASE_URL`).
 `GET /healthz` on the same machine answers `ok` once MySQL is reachable and the sites
-root contains the marker file `.autohoster-root`. After changing a `.templ` file or a
+root contains the marker file `.autohoster-root`
+([`deploy/storage/README.md`](deploy/storage/README.md) sets up the site folders on a real
+server). After changing a `.templ` file or a
 query, run `make generate` and commit the generated code.
 
 Run `make help` for every target and `./bin/autohoster help` for the commands.

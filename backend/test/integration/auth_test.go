@@ -26,6 +26,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/cli"
 	"github.com/mrpants16/autohoster/backend/internal/db"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	dashboard "github.com/mrpants16/autohoster/backend/internal/server"
 )
@@ -61,6 +62,7 @@ type authEnv struct {
 	service  *accounts.Service
 	server   *httptest.Server
 	routes   *dashboard.Server
+	ports    *ports.Service
 }
 
 func newAuthEnv(t *testing.T) *authEnv {
@@ -77,6 +79,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 	var clock *testClock = &testClock{now: time.Now().UTC()}
 	var logger *slog.Logger = slog.New(slog.NewTextHandler(testLogWriter{t: t}, nil))
 	var service *accounts.Service = accounts.New(accounts.Options{DB: runtime, Box: box, Logger: logger, Now: clock.Now})
+	var portService *ports.Service = ports.New(ports.Options{DB: runtime, Policy: ports.NewPolicy(map[uint16]string{8150: "test reserved"}), Now: clock.Now})
 
 	// The listener exists before the server starts, so the base URL (the
 	// origin the CSRF check expects) is known up front.
@@ -89,6 +92,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 		SitesRoot: t.TempDir(),
 		Accounts:  service,
 		Queries:   store.New(runtime),
+		Ports:     portService,
 		Logger:    logger,
 	})
 	if err != nil {
@@ -97,7 +101,7 @@ func newAuthEnv(t *testing.T) *authEnv {
 	testServer.Config.Handler = server.Dashboard()
 	testServer.StartTLS()
 	t.Cleanup(testServer.Close)
-	return &authEnv{t: t, database: database, runtime: runtime, clock: clock, service: service, server: testServer, routes: server}
+	return &authEnv{t: t, database: database, runtime: runtime, clock: clock, service: service, server: testServer, routes: server, ports: portService}
 }
 
 // testLogWriter sends log lines to the test's output (shown on failure).

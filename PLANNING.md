@@ -541,7 +541,8 @@ in MySQL (`settings` table) and every site gets one port from that range.
 1. On site creation, if the Port field is empty, the server picks the **lowest free
    port** in the range. If a port was entered, it must pass the checks in §4.3.
 2. "Free" means: not in `sites.host_port` **and** not in a small deny-list
-   (AutoHoster's own dashboard/webhook ports, MySQL `3306`, SSH `22`, `80/443`).
+   (AutoHoster's own dashboard/webhook ports, the MySQL port, the Docker API port, plus
+   always SSH `22`, `80/443`, MySQL `3306` and Docker `2375/2376`).
 3. Done inside one transaction so two sites created at the same time can never get the
    same port:
    ```sql
@@ -563,8 +564,12 @@ in MySQL (`settings` table) and every site gets one port from that range.
 - Validation: `1024 ≤ start ≤ end ≤ 65535`, and the range must not include deny-listed ports.
 - Shrinking the range is refused while sites use ports outside the new range; the UI lists
   those sites and offers **"Reassign to new range"**, which gives each a new port and
-  queues a restart (container port mapping changes).
-- Every change is written to the audit log.
+  queues a restart (container port mapping changes). Stopped sites get no restart; they
+  use the new port at their next start.
+- Until an admin saves a range for the first time, nobody can host a site.
+- Every change is written to the audit log: range changes as the admin's entries, each
+  moved site as an entry in its owner's log (shown as done by "admin", without the
+  admin's IP).
 
 ### 4.5 Accounts, roles & site ownership
 
@@ -1011,6 +1016,7 @@ AutoHoster/
 ├── deploy/
 │   ├── systemd/                      # autohoster-serve, autohoster-executor, backup timer units
 │   ├── mysql/                        # README: one-time MySQL setup (accounts-sql, migrate, admin)
+│   ├── storage/                      # README: one-time setup of the sites folder and data folder
 │   └── dev/                          # compose.yaml for the local dev MySQL (never production)
 ├── .github/workflows/ci.yml          # lint, tests, govulncheck, build
 ├── .env.example                      # every setting, copy to .env (chmod 600)

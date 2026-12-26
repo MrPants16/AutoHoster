@@ -7,6 +7,7 @@ import (
 
 	"github.com/mrpants16/autohoster/backend/internal/accounts"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
 )
 
@@ -37,6 +38,10 @@ func fieldErrors(err error) (map[string]string, bool) {
 	var problems accounts.FieldErrors
 	if errors.As(err, &problems) {
 		return problems, true
+	}
+	var portProblems ports.FieldErrors
+	if errors.As(err, &portProblems) {
+		return portProblems, true
 	}
 	return nil, false
 }

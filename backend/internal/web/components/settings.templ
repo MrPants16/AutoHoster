@@ -1,0 +1,124 @@
+package components
+
+import "strconv"
+
+// AdminSettings is the admin Settings page: the port range.
+templ AdminSettings(page Page, view SettingsView) {
+	@layout(page) {
+		<div class="page-header">
+			<h1 class="page-title">Settings</h1>
+		</div>
+		if view.Notice != "" {
+			<p class="notice" role="status">{ view.Notice }</p>
+		}
+		if len(view.Moved) > 0 {
+			<section class="panel section">
+				<h2 class="section-title">Sites moved to the new range</h2>
+				@portSiteTable(view.Moved, true)
+			</section>
+		}
+		if len(view.Blocked) > 0 {
+			<section class="panel section" aria-live="polite">
+				<h2 class="section-title">These sites use ports outside { view.BlockedRange }</h2>
+				<p class="muted">The range was not saved. Reassign gives each of them the lowest free port in { view.BlockedRange } and restarts the ones that are running, so their container is published on the new port. Update your reverse proxy afterwards.</p>
+				@portSiteTable(view.Blocked, false)
+				<form class="form section" method="post" action="/admin/settings/port-range/reassign">
+					@csrfField(page)
+					<input type="hidden" name="start" value={ view.Start }/>
+					<input type="hidden" name="end" value={ view.End }/>
+					<button class="button button-danger" type="submit">Reassign to new range</button>
+				</form>
+			</section>
+		}
+		<div class="panel-grid">
+			<section class="panel">
+				<h2 class="section-title">Port range</h2>
+				<dl class="facts">
+					<dt>Range</dt>
+					<dd class="mono">
+						if view.Range != "" {
+							{ view.Range }
+						} else {
+							<span class="muted">not set — nobody can host a site yet</span>
+						}
+					</dd>
+					if view.Range != "" {
+						<dt>Used</dt>
+						<dd>{ strconv.Itoa(view.InRange) }</dd>
+						<dt>Free</dt>
+						<dd>{ strconv.Itoa(view.Free) }</dd>
+						if view.Outside > 0 {
+							<dt>Outside the range</dt>
+							<dd><span class="flag">{ strconv.Itoa(view.Outside) }</span></dd>
+						}
+						<dt>Last changed</dt>
+						<dd>
+							{ FormatTime(view.UpdatedAt) }
+							if view.UpdatedBy != "" {
+								by <span class="mono">{ view.UpdatedBy }</span>
+							}
+						</dd>
+					}
+				</dl>
+			</section>
+			<section class="panel">
+				<h2 class="section-title">Change the range</h2>
+				<form class="form" method="post" action="/admin/settings/port-range">
+					@csrfField(page)
+					<div class="filter-form">
+						<label class="field-inline">
+							<span class="field-label">First port</span>
+							<input class="field-input field-number" type="number" name="start" value={ view.Start } min="1024" max="65535" required/>
+						</label>
+						<label class="field-inline">
+							<span class="field-label">Last port</span>
+							<input class="field-input field-number" type="number" name="end" value={ view.End } min="1024" max="65535" required/>
+						</label>
+					</div>
+					@fieldError(view.Errors, "start")
+					@fieldError(view.Errors, "end")
+					<p class="field-hint">Each site gets the lowest free port in this range. Never used: <span class="mono">{ view.Denied }</span>.</p>
+					<button class="button" type="submit">Save range</button>
+				</form>
+			</section>
+		</div>
+	}
+}
+
+// portSiteTable lists sites with their ports (and new ports after a move).
+templ portSiteTable(sites []PortSiteRow, moved bool) {
+	<div class="table-wrap">
+		<table class="data-table">
+			<thead>
+				<tr>
+					<th scope="col">Site</th>
+					<th scope="col">Owner</th>
+					<th scope="col">Port</th>
+					if moved {
+						<th scope="col">New port</th>
+						<th scope="col">Restart</th>
+					}
+				</tr>
+			</thead>
+			<tbody>
+				for _, site := range sites {
+					<tr>
+						<td>{ site.Name }</td>
+						<td class="mono">{ ownerText(site.Owner) }</td>
+						<td class="mono">{ portText(site.Port) }</td>
+						if moved {
+							<td class="mono">{ portText(site.NewPort) }</td>
+							<td>
+								if site.RestartQueued {
+									queued
+								} else {
+									<span class="muted">stopped, gets it at the next start</span>
+								}
+							</td>
+						}
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+}

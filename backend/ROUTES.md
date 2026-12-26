@@ -551,9 +551,9 @@ with the account's username in the details, so the account never sees an admin's
 
 | Route | Access | Input | Returns |
 |---|---|---|---|
-| `GET /admin/settings` | admin | — | Page: port range + used / free counts |
-| `POST /admin/settings/port-range` | admin + reauth | `start`, `end` (1024–65535, `start ≤ end`, no deny-listed ports) | `200` saved; `409` fragment listing sites outside the new range (name, port, owner username) with a *Reassign* button |
-| `POST /admin/settings/port-range/reassign` | admin + reauth | `start`, `end` | Moves listed sites to free ports in the new range, queues restarts → `202` |
+| `GET /admin/settings` | admin | `done` (notice) | Page: port range ("not set" until saved), used / free counts, sites outside the range, last change (time, admin), deny-listed ports |
+| `POST /admin/settings/port-range` | admin + reauth | `start`, `end` (1024–65535, `start ≤ end`, no deny-listed ports) | `303` → `?done=range`; `422` field errors; `409` page listing the sites outside the new range (name, port, owner username) with a *Reassign* button — nothing saved |
+| `POST /admin/settings/port-range/reassign` | admin + reauth | `start`, `end` | Saves the range and moves the sites outside it to the lowest free ports inside it, in one transaction; running sites get a `restart` job → `200` page listing the moves once. `409` if the new range has too few free ports (nothing changed), `422` field errors |
 | `POST /admin/settings/limits` *(Phase 2)* | admin + reauth | `defaultCpus` (0.1–16), `defaultMemoryMiB` (64–65536), `defaultPids` (32–4096), `dataWarnMiB` | `200` saved |
 | `POST /admin/settings/smtp` *(Phase 5)* | admin + reauth | `host`, `port`, `username`, `password` (encrypted), `from`, `tls` | `200` saved; password never shown again |
 | `POST /admin/settings/smtp/test` *(Phase 5)* | admin | `to` | `200` "Test e-mail sent" or error |
