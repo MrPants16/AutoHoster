@@ -12,6 +12,18 @@ import (
 	"time"
 )
 
+const getArchivedSite = `-- name: GetArchivedSite :one
+SELECT id FROM sites WHERE id = ? AND archived_at IS NOT NULL
+`
+
+// An archived site, for the 'remove' job (GetSiteForExecutor skips them).
+func (q *Queries) GetArchivedSite(ctx context.Context, id uint64) (uint64, error) {
+	row := q.db.QueryRowContext(ctx, getArchivedSite, id)
+	var id_2 uint64
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const getSiteForExecutor = `-- name: GetSiteForExecutor :one
 
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, host_port,

@@ -371,3 +371,76 @@ func TestListMarksSpecialFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoveEmptySiteKeepsFiles(t *testing.T) {
+	var root *Root = mountedRoot(t)
+	if err := root.CreateSite("empty"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.RemoveEmptySite("empty"); err != nil {
+		t.Fatalf("empty folder not removed: %v", err)
+	}
+	if err := root.CreateSite("full"); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	var err error
+	path, err = root.SitePath("full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(path, "index.html"), []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = root.RemoveEmptySite("full"); err == nil {
+		t.Error("a folder with files was removed")
+	}
+	if _, err = os.Stat(filepath.Join(path, "index.html")); err != nil {
+		t.Errorf("file gone: %v", err)
+	}
+}
+
+func TestReadSmallFile(t *testing.T) {
+	var root *Root = mountedRoot(t)
+	if err := root.CreateSite("blog"); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	var err error
+	path, err = root.SitePath("blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(path, "Dockerfile"), []byte("FROM scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(path, "big"), bytes.Repeat([]byte{'x'}, 100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink("/etc/passwd", filepath.Join(path, "link")); err != nil {
+		t.Fatal(err)
+	}
+	var dir *SiteDir
+	dir, err = root.OpenSite("blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	var content []byte
+	content, err = dir.ReadSmallFile("Dockerfile", 64)
+	if err != nil || string(content) != "FROM scratch\n" {
+		t.Errorf("read %q, %v", content, err)
+	}
+	if _, err = dir.ReadSmallFile("big", 64); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("large file: %v", err)
+	}
+	if _, err = dir.ReadSmallFile("link", 64); !errors.Is(err, ErrNotFound) {
+		t.Errorf("symlink followed: %v", err)
+	}
+	if _, err = dir.ReadSmallFile("missing", 64); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing file: %v", err)
+	}
+	if _, err = dir.ReadSmallFile("../blog/Dockerfile", 64); err == nil {
+		t.Error("path with .. accepted")
+	}
+}

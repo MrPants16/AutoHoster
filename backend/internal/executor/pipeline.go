@@ -70,6 +70,7 @@ func (p *Pipeline) Handlers() map[store.JobsAction]Handler {
 		store.JobsActionStart:   func(ctx context.Context, job Job) error { return p.startOrRestart(ctx, job, false) },
 		store.JobsActionRestart: func(ctx context.Context, job Job) error { return p.startOrRestart(ctx, job, true) },
 		store.JobsActionStop:    p.stop,
+		store.JobsActionRemove:  p.remove,
 	}
 }
 
@@ -532,6 +533,26 @@ func (p *Pipeline) stop(ctx context.Context, job Job) error {
 		return err
 	}
 	return p.queries().SetSiteStopped(ctx, store.SetSiteStoppedParams{Now: p.now(), ID: row.ID})
+}
+
+// remove takes away an archived site's container, network and images. The
+// site's files and data folder stay (PLANNING.md §11), so it can be built
+// again if an admin restores it. A site that isn't archived is never
+// touched.
+func (p *Pipeline) remove(ctx context.Context, job Job) error {
+	var err error
+	_, err = p.queries().GetArchivedSite(ctx, job.SiteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Permanent(errors.New("the site is not archived"))
+	}
+	if err != nil {
+		return err
+	}
+	err = p.Docker.Remove(ctx, job.SiteID)
+	if err != nil {
+		return err
+	}
+	return p.Docker.PruneImages(ctx, job.SiteID, 0, "")
 }
 
 // shortSHA is the first 12 characters of a commit id.

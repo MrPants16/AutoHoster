@@ -129,6 +129,25 @@
   --opacityDisabled: 0.5;
   --zIndexTopBar: 10;
   --zIndexToast: 100;
+
+  /* logs and code (build log, Dockerfile) */
+  --colorLogBg: #0d1117;
+  --colorLogText: #e6edf3;
+  --colorLogStderr: #ff7b72;
+  --colorLogSystem: #8b949e;
+  --logMaxHeight: 420px;
+  --logPadding: var(--spaceM);
+  --fontSizeLog: 12px;
+  --lineHeightLog: 1.45;
+  --whiteSpaceLog: pre-wrap;
+
+  /* fieldsets of the site form */
+  --fieldsetBorder: 0;
+  --fieldsetPadding: 0;
+
+  /* visually hidden text (still read by screen readers) */
+  --hiddenSize: 1px;
+  --hiddenClip: inset(50%);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -176,5 +195,9 @@
     --colorButtonDangerBg: #da3633;
     --colorButtonDangerBgHover: #b62324;
     --colorButtonDangerText: #ffffff;
+    --colorLogBg: #010409;
+    --colorLogText: #e6edf3;
+    --colorLogStderr: #ff7b72;
+    --colorLogSystem: #8b949e;
   }
 }

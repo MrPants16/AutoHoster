@@ -15,6 +15,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -63,9 +65,18 @@ type authEnv struct {
 	server   *httptest.Server
 	routes   *dashboard.Server
 	ports    *ports.Service
+	// sitesRoot is the dashboard's sites folder (with the mount marker).
+	sitesRoot string
 }
 
 func newAuthEnv(t *testing.T) *authEnv {
+	t.Helper()
+	return newAuthEnvWith(t, nil)
+}
+
+// newAuthEnvWith is newAuthEnv with changed dashboard options. The sites
+// folder is a temporary folder with the mount marker.
+func newAuthEnvWith(t *testing.T, change func(options *dashboard.Options)) *authEnv {
 	t.Helper()
 	var database testDatabase = newTestDatabase(t)
 	database.migrate(t)
@@ -84,24 +95,35 @@ func newAuthEnv(t *testing.T) *authEnv {
 	// The listener exists before the server starts, so the base URL (the
 	// origin the CSRF check expects) is known up front.
 	var testServer *httptest.Server = httptest.NewUnstartedServer(http.NotFoundHandler())
-	var server *dashboard.Server
-	server, err = dashboard.New(dashboard.Options{
+	var sitesRoot string = t.TempDir()
+	err = os.WriteFile(filepath.Join(sitesRoot, dashboard.SitesRootMarker), nil, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var options dashboard.Options = dashboard.Options{
 		BaseURL:   "https://" + testServer.Listener.Addr().String(),
 		CSRFKey:   bytes.Repeat([]byte{5}, 32),
 		DB:        runtime,
-		SitesRoot: t.TempDir(),
+		SitesRoot: sitesRoot,
 		Accounts:  service,
 		Queries:   store.New(runtime),
 		Ports:     portService,
+		SQL:       runtime,
+		Now:       clock.Now,
 		Logger:    logger,
-	})
+	}
+	if change != nil {
+		change(&options)
+	}
+	var server *dashboard.Server
+	server, err = dashboard.New(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	testServer.Config.Handler = server.Dashboard()
 	testServer.StartTLS()
 	t.Cleanup(testServer.Close)
-	return &authEnv{t: t, database: database, runtime: runtime, clock: clock, service: service, server: testServer, routes: server, ports: portService}
+	return &authEnv{t: t, database: database, runtime: runtime, clock: clock, service: service, server: testServer, routes: server, ports: portService, sitesRoot: sitesRoot}
 }
 
 // testLogWriter sends log lines to the test's output (shown on failure).

@@ -31,7 +31,7 @@ Phase 6  Multi-host
 |---|---|
 | ~~Go module path~~ → `github.com/mrpants16/autohoster/backend` | Step 0 ✔ |
 | ~~Which NAS~~ → doesn't matter: the NAS is already mounted as a folder on the Ubuntu server; AutoHoster only needs `AUTOHOSTER_SITES_ROOT` in `.env` | Step 8 ✔ |
-| When an owner deletes their own site: remove files and data, or archive it? | Step 11 |
+| ~~When an owner deletes their own site~~ → **archived for now** (reversible): no owner, port freed, container and images removed, files and data kept; only admins see it. Change it if you want files removed instead | Step 11 ✔ (confirm) |
 | License | Step 16 |
 
 All settings live in one `.env` file for now; [`.env.example`](.env.example) lists
@@ -287,23 +287,38 @@ and from a plain folder, and each answers on its port. ✔ (`TestEverySiteTypeDe
 `TestUpdatesAndControls`: also check-for-update, failed builds, rollback on a failed
 health check, stop/start/restart, port change, missing NAS mount)
 
-### Step 11 — Sites UI
+### Step 11 — Sites UI ✔
 **Goal:** users can host and run sites from the dashboard. (§4.1–§4.3, ROUTES §2–§3)
 
-- [ ] Site list + 5 s row refresh, summary bar, sort/filter
-- [ ] Host a new site: form, site type dropdown + type fields, live checks, full check
-      with `confirmToken`, create transaction (limit, block, port), first deploy
-- [ ] Site page: info block, status polling, Check for update / Rebuild / Start / Stop /
-      Restart, View Dockerfile, activity
-- [ ] Deployments table + build log (stored and SSE live)
-- [ ] Live container log (SSE)
-- [ ] Edit site (port change → restart, type change → rebuild)
-- [ ] Delete site (behaviour per the decision above)
-- [ ] Cross-account tests: every `/sites/{siteId}…` route returns 404 for another
-      account (user **and** admin)
+- [x] Site list + 5 s row refresh, summary bar, sort/filter (CPU, memory and network
+      columns show "—" until the monitor, Step 13)
+- [x] Host a new site: form, site type dropdown + type fields, live checks (incl.
+      `git ls-remote`), full check with `confirmToken` (bound to exactly the checked
+      values, 10 min), create transaction (account row and port range locked: limit,
+      block, name, folder, port), folder made last, first deploy queued
+- [x] Site page: info block, status polling, Check for update / Rebuild / Start / Stop /
+      Restart (one job at a time, refused with 409 while one waits), View Dockerfile,
+      activity
+- [x] Deployments table + build log (stored and SSE live)
+- [ ] Live container log (SSE) → moved to Step 13: `serve` never talks to Docker, so the
+      container's output has to come through the executor/monitor
+- [x] Edit site (port change → restart, type or settings change → rebuild, repository or
+      branch change → password again + deploy)
+- [x] Delete site: archived (see the decision above), `remove` job takes away container,
+      network and images; files, data folder and folder name stay
+- [x] Cross-account tests: every `/sites/{siteId}…` route returns 404 for another
+      account (user **and** admin), identical to a missing site (16 routes)
+
+Also decided here: **admins have no site limit** (their own account can't be changed
+from the dashboard, so the first admin could otherwise never host a site).
+
+Not possible yet: adding a repository to a site without one, or removing it (needs the
+folder to be emptied first: Phase 2 with the files panel); private repositories (deploy
+keys, Phase 2).
 
 **Done when:** a user can create a Git site and a no-repo site, update, start, stop,
-restart and delete them; all cross-account tests pass.
+restart and delete them; all cross-account tests pass. ✔ (`TestHostAndManageSites`,
+`TestSiteRoutesAre404ForOtherAccounts`, `TestRemoveArchivedSite`)
 
 ### Step 12 — Files panel
 **Goal:** upload sites without Git. (§4.2.1, §9.9)
@@ -330,6 +345,8 @@ through the browser.
 - [ ] Admin profile: usage table (names, ports, status, numbers only) with ⚠ markers
 - [ ] Admin Start / Stop / Restart of other users' sites, `stopped_by_admin`, owner
       sees it in activity
+- [ ] Live container log on the site page (SSE, from Step 11): the executor reads the
+      container's output, `serve` relays it (it never talks to Docker itself)
 
 **Done when:** usage updates live; admin routes return only the allowed fields (tested).
 
@@ -338,7 +355,7 @@ through the browser.
 
 - [ ] Delete account: stop sites, archive them (`owner_id = NULL`, port released,
       folder name reserved), remove the user
-- [ ] Archived sites page
+- [ ] Archived sites page (sites of deleted accounts and sites their owner deleted)
 - [ ] Transfer an archived site to another account (limit check, new port, starts stopped)
 
 **Done when:** deleting a user keeps every site folder and data folder untouched
@@ -415,3 +432,11 @@ rules are verified from inside a test container.
 - API tokens for deploying from CI
 - Per-user disk quotas
 - Users deleting their own account / exporting their data
+- **Interface language per user.** Each account chooses its language on *My account*;
+  the choice is stored in the database (e.g. `users.ui_language`, `en` by default) so it
+  follows the account to every device. Languages: English plus **French, German and
+  Spanish**, each covering **at least 90 %** of the frontend text (pages, buttons, form
+  hints, error and validation messages). Notes for later: translations as message
+  catalogs built into the binary (no external translation service, no CDN); the page's
+  `lang` attribute set to match; a test that counts untranslated texts per language and
+  fails below 90 %; audit log actions and log output stay untranslated

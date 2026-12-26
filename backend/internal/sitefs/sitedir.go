@@ -126,6 +126,44 @@ func (d *SiteDir) FS() fs.FS {
 	return d.root.FS()
 }
 
+// ReadSmallFile reads a regular file of at most maxBytes (for showing a
+// custom Dockerfile). Symlinks and other special files are refused.
+func (d *SiteDir) ReadSmallFile(name string, maxBytes int64) ([]byte, error) {
+	var err error = ValidatePath(name)
+	if err != nil {
+		return nil, err
+	}
+	var info fs.FileInfo
+	info, err = d.root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("check file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrNotFound
+	}
+	if info.Size() > maxBytes {
+		return nil, ErrTooLarge
+	}
+	var file *os.File
+	file, err = d.root.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("open file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	var content []byte
+	content, err = io.ReadAll(io.LimitReader(file, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read file: %w", err)
+	}
+	if int64(len(content)) > maxBytes {
+		return nil, ErrTooLarge
+	}
+	return content, nil
+}
+
 // Lstat describes a path in the folder without following a final symlink.
 func (d *SiteDir) Lstat(name string) (fs.FileInfo, error) {
 	return d.root.Lstat(name)

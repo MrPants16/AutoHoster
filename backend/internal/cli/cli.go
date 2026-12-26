@@ -20,6 +20,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/db"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/server"
@@ -267,6 +268,8 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 		Accounts:       accountService,
 		Queries:        store.New(database),
 		Ports:          ports.New(ports.Options{DB: database, Policy: PortPolicy(settings)}),
+		SQL:            database,
+		Git:            gitops.Runner{CAFile: settings.Executor.GitCAFile},
 		Logger:         logger,
 	})
 	if err != nil {

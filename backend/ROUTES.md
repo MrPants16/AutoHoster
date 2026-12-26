@@ -235,31 +235,36 @@ Table body fragment, polled every 5 s.
 | `q` | string | optional filter on name, ≤ 64 chars |
 | `status` | string | optional: `up` \| `down` \| `deploying` \| `stopped` \| `unknown` |
 
-Returns `<tr>` rows plus the summary bar (`HX-Trigger` updates the counts).
+Returns `<tr>` rows plus the summary bar as an out-of-band swap (inside a `<template>`,
+because it can't stand in a `<tbody>`).
 
 ### `GET /sites/new` — `user`
 "Host a new site" form. If the site limit is reached or new sites are blocked, the page
-shows the reason and the form is disabled.
+shows the reason and the form is disabled. **Admins have no site limit** (their own
+account can't be changed from the dashboard).
 
-### `GET /sites/new/type-fields?type={siteType}` — `user`
+### `GET /sites/new/type-fields?siteType={siteType}` — `user`
 Fragment with the settings for one site type, pre-filled with defaults.
 `siteType`: `static` \| `python_gunicorn` \| `python_uvicorn` \| `nodejs` \| `php` \|
-`custom_dockerfile` \| `compose` (`compose` only for admins, else `422`).
+`custom_dockerfile` \| `compose`. `php` and `compose` are not available yet (Phase 2 and
+4): `422`.
 
 ### `POST /sites/new/check/{field}` — `user` · rate-limited
 Live check of one field while typing. `{field}`: `repoUrl` \| `name` \| `folderName` \|
 `port` \| `typeSettings`. Body: the whole form (same fields as `POST /sites`), so checks
 can depend on each other.
 
-Returns a fragment with "✔ …" (e.g. "Reachable · default branch main",
-"Empty → next free port 8106") or the error. `repoUrl` runs `git ls-remote` (15 s
-timeout, stricter rate limit).
+Returns a fragment with "✔ …" (e.g. "reachable · branch main", "next free port 8106")
+or the error. `repoUrl` runs `git ls-remote` (15 s timeout, stricter rate limit:
+20/min per account; the other checks 120/min). `ssh://` and `git@host:path` URLs are
+refused until deploy keys exist (Phase 2).
 
 ### `POST /sites/new/check` — `user`
 Runs **all** checks on the whole form.
 - **All OK:** `200` confirmation fragment with the final values, including the port that
   will be used, and a one-time `confirmToken` (valid 10 min, bound to these values).
-- **Errors:** `422` form fragment with errors.
+- **Errors:** `422` fragment listing the errors · `403` site limit reached / new sites
+  blocked · `429` rate limit.
 
 ### `POST /sites/new/deploy-key` — `user` · Phase 2
 Generates an Ed25519 key pair for a private repo **before** the site exists.
@@ -272,15 +277,15 @@ names, folder, port lock).
 
 | Field | Type | Required | Rules |
 |---|---|---|---|
-| `confirmToken` | string | yes | from `POST /sites/new/check`, values must match |
-| `repoUrl` | string | no | empty = no repo; else `https://`, `ssh://` or `git@host:path`, ≤ 512 chars, reachable |
+| `confirmToken` | string | yes | from `POST /sites/new/check`, values must match (HMAC over the account id, every form value and the resolved port and branch) |
+| `confirmedPort` · `confirmedBranch` | string | yes | hidden, from the confirmation: the port and branch that were checked |
+| `repoUrl` | string | no | empty = no repo; else public `https://` (Phase 2: `ssh://`, `git@host:path` with a deploy key), no password in the URL, ≤ 512 chars, reachable |
 | `name` | string | yes | 1–64 chars, letters/digits/space/`-`/`_`, unique per owner |
 | `folderName` | string | yes | `^[a-z0-9][a-z0-9-]{0,62}$`, unique on the NAS, NAS mounted |
 | `port` | int | no | empty = auto; else inside the range, free, not deny-listed |
 | `siteType` | string | yes | see `type-fields` |
 | *type settings* | | per type | see table below |
 | `branch` | string | no | default: repo's default branch; `git check-ref-format` |
-| `containerPort` | int | no | 1–65535, default from site type |
 | `healthCheckPath` | string | no | starts with `/`, ≤ 255 chars, default `/` |
 | `dataMountPath` | string | no | absolute container path, default `/data` |
 | `autoDeploy` | bool | no | default `true`; forced `false` without repo |
@@ -292,10 +297,10 @@ Type settings (only the ones for the chosen type are read):
 |---|---|---|
 | `webRoot` | static, php | relative path inside the folder |
 | `buildCommand` | static, nodejs | optional, safe command chars only (§6.1), ≤ 256 |
-| `outputFolder` | static | relative path |
+| `outputDir` | static | relative path, default `dist` (only with a build command) |
 | `pythonVersion` | python_* | from the fixed list |
 | `requirementsFile` | python_* | relative path, default `requirements.txt` |
-| `appEntry` | python_* | `^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$` |
+| `app` | python_* | `^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$` |
 | `workers` | python_* | 1–32 |
 | `nodeVersion` | nodejs | from the fixed list |
 | `installCommand` | nodejs | safe command chars, default `npm ci` |
@@ -307,8 +312,10 @@ Type settings (only the ones for the chosen type are read):
 | `composeService` | compose | `^[a-z0-9][a-z0-9_.-]{0,62}$` |
 | `composePort` | compose | 1–65535 |
 
-- **Success:** site row inserted, first `deploy` job queued → redirect to
-  `/sites/{siteId}` (live clone/build log).
+- **Success:** site row inserted, folder created, first `deploy` job queued (sites with
+  a repository only) → `303` to `/sites/{siteId}?notice=created`. A site without a
+  repository gets no deploy: put its files in the folder, then press **Rebuild**. The
+  container port comes from the site type (it is not a form field).
 - `403` limit reached / blocked · `409` port just taken · `422` invalid or
   `confirmToken` mismatch.
 
@@ -317,8 +324,9 @@ Type settings (only the ones for the chosen type are read):
 ## 3. One site (`user`, own sites only)
 
 ### `GET /sites/{siteId}` — `user`
-Site detail page: header with status and buttons, info block, usage tiles, deployments,
-live log, activity. Sites without repo also get the Files panel.
+Site detail page: header with status and buttons, info block, deployments, activity.
+Usage tiles and the live container log come with the monitor (Step 13); sites without
+repo get the Files panel in Step 12.
 
 ### `GET /sites/{siteId}/status` — `user`
 Fragment: status pill + action buttons (enabled/disabled by state). Polled every 5 s.
@@ -336,33 +344,43 @@ Fragment: the Dockerfile that is built (generated or custom), escaped, in a `<pr
 ### `GET /sites/{siteId}/edit` — `user`
 Edit form: same fields as create, `folderName` read-only.
 
-### `POST /sites/{siteId}` — `user` (+ `reauth` when changing repo URL or deploy key)
-Updates the site. Same fields and rules as `POST /sites`, minus `folderName` and
-`confirmToken`.
-- Port change → restart queued. Site type / type settings change → rebuild queued.
-- Adding a repo to a site without one needs `confirmReplaceFiles=true` (folder contents
-  will be replaced by the repo).
-- `200` page with toast · `409` port taken / job running · `422` invalid.
+### `POST /sites/{siteId}` — `user` (+ `reauth` when changing repo URL, branch or deploy key)
+Updates the site (plain form post). Same fields and rules as `POST /sites`, minus
+`folderName` and `confirmToken`; `port` is required and `branch` is required for sites
+with a repository.
+- Repository URL or branch change → deploy queued. Site type / type settings / health
+  path / data path change → rebuild queued (if the site was ever deployed). Port change
+  → restart queued (if deployed and not stopped).
+- Adding a repository to a site without one, or removing it, is **not possible yet**
+  (`422`).
+- `303` to `/sites/{siteId}?notice=saved` · `401` password needed · `409` port taken,
+  name taken or job waiting · `422` invalid.
+
+### `GET /sites/{siteId}/delete` — `user`
+Confirmation page: says what happens and asks for the site's name.
 
 ### `POST /sites/{siteId}/delete` — `user` + `reauth`
 | Field | Type | Rules |
 |---|---|---|
 | `confirmName` | string | must equal the site's name |
 
-Stops and removes the container → redirect to `/`. (Whether files/data are removed or
-archived is an open question in PLANNING.md §11.)
+**Archives** the site (decision of Step 11, PLANNING §11): owner removed (the former
+owner's username is kept for admins), port released, status `archived`, and a `remove`
+job queued that removes the container, network and images. The site folder, the data
+folder and the folder name are **kept**. → `303` to `/?deleted=1`. `422` wrong name.
 
-### Actions — all `user`, all return `202` + status fragment
+### Actions — all `user`, all return `202` + status fragment (with a message)
 
 | Route | Applies to | Does |
 |---|---|---|
-| `POST /sites/{siteId}/check` | sites **with** repo | `git fetch`; new commit → deploy queued, else fragment "Already up to date (`abc1234`)" (`200`) |
+| `POST /sites/{siteId}/check` | sites **with** repo | `git ls-remote` (in `serve`); new commit → deploy queued, else fragment "Already up to date (`abc1234`)" (`200`) |
 | `POST /sites/{siteId}/rebuild` | sites **without** repo | Build from current folder contents, then restart |
 | `POST /sites/{siteId}/start` | all | Start container (clears `stopped_by_admin`) |
 | `POST /sites/{siteId}/stop` | all | Stop container |
 | `POST /sites/{siteId}/restart` | all | Restart without rebuilding |
 
-No body. `400` if the action doesn't apply, `409` if a job for this site is already running.
+No body. `400` if the action doesn't apply, `409` if a job for this site is already
+waiting or running (one at a time), `429` rate limit (60/min per account).
 
 ### Deployments
 
@@ -370,10 +388,10 @@ No body. `400` if the action doesn't apply, `409` if a job for this site is alre
 |---|---|---|
 | `GET /sites/{siteId}/deployments?page={n}` | `page` ≥ 1 | Fragment: deployments table (20 per page) |
 | `GET /sites/{siteId}/deployments/{deploymentId}/logs` | — | Fragment: stored build log lines |
-| `GET /sites/{siteId}/deployments/{deploymentId}/logs/stream` | — | **SSE** while the build runs: `event: line` (`data:` escaped text), then `event: done` (`data: healthy` \| `failed`) |
+| `GET /sites/{siteId}/deployments/{deploymentId}/logs/stream?after={lineId}` | — | **SSE** while the build runs: `event: line` (`data:` an escaped `<div>` line), then `event: done` (`data:` the final status). At most 8 streams per account, 30 min each |
 | `POST /sites/{siteId}/deployments/{deploymentId}/rollback` *(Phase 3)* | — | `202`: rollback job queued; `400` if image no longer kept |
 
-### `GET /sites/{siteId}/logs/stream?tail={n}` — `user`
+### `GET /sites/{siteId}/logs/stream?tail={n}` — `user` · Step 13 (needs the monitor)
 **SSE** of the container's stdout/stderr. `tail`: 0–500 (default 100).
 Events: `event: line` with `data: {"t":"05:10:31","s":"stdout","l":"…"}` (JSON, text
 escaped on render). Stream ends when the container stops or after 30 min (client

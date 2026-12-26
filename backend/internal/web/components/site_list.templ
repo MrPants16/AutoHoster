@@ -1,0 +1,120 @@
+package components
+
+import "strconv"
+
+// SiteList is the site list (PLANNING.md §4.1): the account's own sites
+// only, admins included. The rows refresh every 5 s.
+templ SiteList(page Page, view SiteListView) {
+	@layout(page) {
+		<div class="page-header">
+			<h1 class="page-title">Sites</h1>
+			@siteSummary(view.Summary, false)
+			<span class="top-bar-spacer"></span>
+			<a class="button" href="/sites/new">+ Host a site</a>
+		</div>
+		if view.Notice != "" {
+			<p class="notice" role="status">{ view.Notice }</p>
+		}
+		<form class="filter-form section" method="get" action="/">
+			if view.Sort != "" && view.Sort != "name" {
+				<input type="hidden" name="sort" value={ view.Sort }/>
+			}
+			if view.Dir == "desc" {
+				<input type="hidden" name="dir" value="desc"/>
+			}
+			<label class="field-inline">
+				<span class="field-label">Name</span>
+				<input class="field-input" type="search" name="q" value={ view.Query } maxlength="64"/>
+			</label>
+			<label class="field-inline">
+				<span class="field-label">Status</span>
+				<select class="field-input" name="status">
+					<option value="">All</option>
+					for _, status := range statusFilters {
+						<option value={ status } selected?={ selectedIf(status, view.Status) }>{ siteStatusText(status) }</option>
+					}
+				</select>
+			</label>
+			<button class="button button-secondary" type="submit">Filter</button>
+			if view.Filtered {
+				<a href="/">Show all</a>
+			}
+		</form>
+		<div class="table-wrap">
+			<table class="data-table">
+				<thead>
+					<tr>
+						for _, column := range siteListColumns {
+							if column.Key != "" {
+								<th scope="col" aria-sort={ ariaSort(view, column.Key) }>
+									<a href={ templ.SafeURL(sortLink(view, column.Key)) }>{ column.Label }{ sortMark(view, column.Key) }</a>
+								</th>
+							} else {
+								<th scope="col">{ column.Label }</th>
+							}
+						}
+					</tr>
+				</thead>
+				<tbody hx-get={ siteListURL("/sites/rows", view, view.Sort, view.Dir) } hx-trigger="every 5s" hx-swap="innerHTML">
+					@siteRows(view)
+				</tbody>
+			</table>
+		</div>
+	}
+}
+
+// SiteRows is the polled table body, with the summary swapped out of band
+// (in a <template>, so the browser keeps it next to table rows).
+templ SiteRows(view SiteListView) {
+	@siteRows(view)
+	<template>
+		@siteSummary(view.Summary, true)
+	</template>
+}
+
+// siteRows are the rows of the site list.
+templ siteRows(view SiteListView) {
+	if len(view.Rows) == 0 {
+		<tr class="empty-row">
+			<td colspan={ strconv.Itoa(len(siteListColumns)) }>
+				if view.Filtered {
+					No site matches the filter.
+				} else {
+					No sites yet. <a href="/sites/new">Host your first site</a>.
+				}
+			</td>
+		</tr>
+	}
+	for _, row := range view.Rows {
+		<tr>
+			<td><a href={ templ.SafeURL(sitePath(row.ID)) }>{ row.Name }</a></td>
+			<td>
+				<span class={ siteStatusClass(row.Status) }>{ siteStatusText(row.Status) }</span>
+				if row.StoppedByAdmin {
+					<span class="flag">stopped by an admin</span>
+				}
+			</td>
+			<td class="mono">{ row.Port }</td>
+			<td>{ row.Type }</td>
+			<td>{ row.LastUpdate }</td>
+			<td class="mono">{ row.Commit }</td>
+			<td class="muted">—</td>
+			<td class="muted">—</td>
+			<td class="muted">—</td>
+			<td>{ row.Uptime }</td>
+		</tr>
+	}
+}
+
+// siteSummary counts the sites; oob replaces it from a rows refresh.
+templ siteSummary(summary SiteSummary, oob bool) {
+	<span
+		class="summary"
+		id="siteSummary"
+		if oob {
+			hx-swap-oob="true"
+		}
+	>
+		{ strconv.Itoa(summary.Total) } sites · { strconv.Itoa(summary.Up) } up · { strconv.Itoa(summary.Down) } down · { strconv.Itoa(summary.Deploying) } deploying · { strconv.Itoa(summary.Stopped) } stopped
+	</span>
+}

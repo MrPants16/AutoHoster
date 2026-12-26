@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mrpants16/autohoster/backend/internal/ratelimit"
@@ -159,6 +160,11 @@ func rateLimit(limiter *ratelimit.Limiter, failed errorRenderer) func(http.Handl
 func requestTimeout(timeout time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Live logs (…/stream) set their own, longer limit.
+			if strings.HasSuffix(r.URL.Path, "/stream") && r.Method == http.MethodGet {
+				next.ServeHTTP(w, r)
+				return
+			}
 			var ctx context.Context
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(r.Context(), timeout)

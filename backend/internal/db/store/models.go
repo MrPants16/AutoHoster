@@ -281,6 +281,7 @@ const (
 	JobsActionStop     JobsAction = "stop"
 	JobsActionRestart  JobsAction = "restart"
 	JobsActionRollback JobsAction = "rollback"
+	JobsActionRemove   JobsAction = "remove"
 )
 
 func (e *JobsAction) Scan(src interface{}) error {
@@ -326,7 +327,8 @@ func (e JobsAction) Valid() bool {
 		JobsActionStart,
 		JobsActionStop,
 		JobsActionRestart,
-		JobsActionRollback:
+		JobsActionRollback,
+		JobsActionRemove:
 		return true
 	}
 	return false
@@ -341,6 +343,7 @@ func AllJobsActionValues() []JobsAction {
 		JobsActionStop,
 		JobsActionRestart,
 		JobsActionRollback,
+		JobsActionRemove,
 	}
 }
 
@@ -736,7 +739,6 @@ type Invite struct {
 type Job struct {
 	ID            uint64
 	SiteID        uint64
-	Action        JobsAction
 	DeploymentID  *uint64
 	Status        JobsStatus
 	LockedBy      sql.NullString
@@ -747,6 +749,7 @@ type Job struct {
 	FinishedAt    sql.NullTime
 	RunAfter      sql.NullTime
 	RunningSiteID *uint64
+	Action        JobsAction
 }
 
 type Session struct {

@@ -87,7 +87,7 @@ var commandKeys map[Command][]string = map[Command][]string{
 	CommandServe: {
 		KeyBaseURL, KeyListenAddr, KeyWebhookListenAddr, KeyTrustedProxies,
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
-		KeyMasterKey, KeySitesRoot, KeyLogLevel, KeyLogFormat,
+		KeyMasterKey, KeySitesRoot, KeyGitCAFile, KeyLogLevel, KeyLogFormat,
 	},
 	CommandExecutor: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,

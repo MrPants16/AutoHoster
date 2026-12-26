@@ -365,6 +365,34 @@ func (r Runner) RemoteHead(ctx context.Context, repoURL string, branch string) (
 	return "", ErrNoBranch
 }
 
+// DefaultBranch asks the remote for its default branch (the target of HEAD)
+// without fetching, for the "Host a site" form.
+func (r Runner) DefaultBranch(ctx context.Context, repoURL string) (string, error) {
+	var err error = r.check(repoURL)
+	if err != nil {
+		return "", err
+	}
+	var out string
+	out, err = r.output(ctx, "", lsRemoteTimeout, "ls-remote", "--symref", "--", repoURL, "HEAD")
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		var target string
+		var found bool
+		target, found = strings.CutPrefix(line, "ref: refs/heads/")
+		if !found {
+			continue
+		}
+		var branch string
+		branch, _, found = strings.Cut(target, "\tHEAD")
+		if found && branchPattern.MatchString(branch) {
+			return branch, nil
+		}
+	}
+	return "", ErrNoBranch
+}
+
 // check refuses an invalid URL or an SSH URL without a key.
 func (r Runner) check(repoURL string) error {
 	var kind RepoKind

@@ -64,11 +64,6 @@ func Sentence(text string) string {
 	return result
 }
 
-// siteColumns are the site list's columns (PLANNING.md §4.1).
-var siteColumns []string = []string{
-	"Name", "Status", "Port", "Last update", "Commit", "CPU", "Memory", "Net rx/tx (Gbps)", "Uptime",
-}
-
 // LoginForm is the login page.
 type LoginForm struct {
 	Username string

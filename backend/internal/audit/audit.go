@@ -37,6 +37,14 @@ const (
 	ActionPortRangeChange   string = "port_range_change"
 	ActionPortsReassign     string = "ports_reassign"
 	ActionSitePortChange    string = "site_port_change"
+	ActionSiteCreate        string = "site_create"
+	ActionSiteEdit          string = "site_edit"
+	ActionSiteDelete        string = "site_delete"
+	ActionSiteCheck         string = "site_check"
+	ActionSiteRebuild       string = "site_rebuild"
+	ActionSiteStart         string = "site_start"
+	ActionSiteStop          string = "site_stop"
+	ActionSiteRestart       string = "site_restart"
 )
 
 // AccountActions are the account-level events admins see for every account
@@ -55,7 +63,8 @@ var AllActions []string = []string{
 	ActionSessionRevoke, ActionSessionsRevokeAll, ActionResetLinkCreate, ActionResetComplete,
 	ActionInviteRevoke, ActionAccountLimit, ActionAccountBlock, ActionAccountUnblock,
 	ActionAccountDisable, ActionAccountEnable, ActionPortRangeChange, ActionPortsReassign,
-	ActionSitePortChange,
+	ActionSitePortChange, ActionSiteCreate, ActionSiteEdit, ActionSiteDelete, ActionSiteCheck,
+	ActionSiteRebuild, ActionSiteStart, ActionSiteStop, ActionSiteRestart,
 }
 
 // SourceCLI is the "IP" of entries made with the autohoster command line.

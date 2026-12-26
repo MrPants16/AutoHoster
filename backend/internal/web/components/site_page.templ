@@ -1,0 +1,246 @@
+package components
+
+import "strconv"
+
+// SitePage is a site's own page (PLANNING.md §4.2).
+templ SitePage(page Page, view SitePageView) {
+	@layout(page) {
+		<div class="page-header">
+			<a href="/">← Sites</a>
+			<h1 class="page-title">{ view.Name }</h1>
+			<span class="top-bar-spacer"></span>
+			<a class="button button-secondary" href={ templ.SafeURL(sitePathTo(view.ID, "edit")) }>Edit</a>
+			<a class="button button-secondary" href={ templ.SafeURL(sitePathTo(view.ID, "delete")) }>Delete</a>
+		</div>
+		if view.Notice != "" {
+			<p class="notice" role="status">{ view.Notice }</p>
+		}
+		@SiteStatus(view.Status)
+		<section class="panel section">
+			<dl class="facts">
+				for _, fact := range view.Facts {
+					<dt>{ fact.Label }</dt>
+					<dd class={ factClass(fact) }>{ fact.Value }</dd>
+				}
+			</dl>
+			<div class="form-actions">
+				<button class="button button-secondary" type="button" hx-get={ sitePathTo(view.ID, "dockerfile") } hx-target="#dockerfile" hx-swap="innerHTML">View Dockerfile</button>
+			</div>
+			<div id="dockerfile"></div>
+		</section>
+		<section class="panel section">
+			<h2 class="section-title">Deployments</h2>
+			<div id="deployments">
+				@Deployments(view.Deployments)
+			</div>
+			<div id="deployLog" aria-live="polite"></div>
+		</section>
+		<section class="panel section">
+			<h2 class="section-title">Live log</h2>
+			<p class="muted">The container's own output comes with the monitor (ROADMAP Step 13). Until then the build log above shows each deployment's output.</p>
+		</section>
+		<section class="panel section">
+			<h2 class="section-title">Activity</h2>
+			<div id="activity">
+				@Activity(view.Activity)
+			</div>
+		</section>
+	}
+}
+
+// SiteStatus is the status pill and the action buttons, refreshed every
+// 5 s. Each button only queues a job for the executor.
+templ SiteStatus(view SiteStatusView) {
+	<section class="panel section site-status" id="siteStatus" hx-get={ sitePathTo(view.SiteID, "status") } hx-trigger="every 5s" hx-swap="outerHTML">
+		<div class="button-row">
+			<span class={ siteStatusClass(view.Status) }>{ siteStatusText(view.Status) }</span>
+			if view.StoppedByAdmin {
+				<span class="flag">stopped by an admin</span>
+			}
+			if view.OpenJob != "" {
+				<span class="muted">Waiting for the { jobLabel(view.OpenJob) } to finish…</span>
+			}
+			<span class="top-bar-spacer"></span>
+			if view.HasRepo {
+				@actionButton(view, "check", "Check for update", "")
+			} else {
+				@actionButton(view, "rebuild", "Rebuild", "")
+			}
+			@actionButton(view, "start", "Start", "")
+			@actionButton(view, "stop", "Stop", "Stop this site? It stays stopped until you start it again.")
+			@actionButton(view, "restart", "Restart", "")
+		</div>
+		if view.Message != "" {
+			if view.Problem {
+				<p class="field-error" role="alert">{ Sentence(view.Message) }</p>
+			} else {
+				<p class="field-ok" role="status">{ Sentence(view.Message) }</p>
+			}
+		}
+	</section>
+}
+
+// actionButton is one of the site's action buttons.
+templ actionButton(view SiteStatusView, action string, label string, confirm string) {
+	<button
+		class="button button-secondary"
+		type="button"
+		hx-post={ sitePathTo(view.SiteID, action) }
+		hx-target="#siteStatus"
+		hx-swap="outerHTML"
+		disabled?={ buttonsBusy(view) }
+		if confirm != "" {
+			hx-confirm={ confirm }
+		}
+	>{ label }</button>
+}
+
+// Deployments is one page of a site's deployments.
+templ Deployments(view DeploymentsView) {
+	<div class="table-wrap">
+		<table class="data-table">
+			<thead>
+				<tr>
+					<th scope="col">#</th>
+					<th scope="col">Commit</th>
+					<th scope="col">Trigger</th>
+					<th scope="col">Status</th>
+					<th scope="col">Duration</th>
+					<th scope="col">When</th>
+					<th scope="col"><span class="visually-hidden">Log</span></th>
+				</tr>
+			</thead>
+			<tbody>
+				if len(view.Rows) == 0 {
+					<tr class="empty-row">
+						<td colspan="7">No deployments yet.</td>
+					</tr>
+				}
+				for _, row := range view.Rows {
+					<tr>
+						<td class="mono">{ strconv.FormatUint(row.ID, 10) }</td>
+						<td class="cell-truncate">
+							<span class="mono">{ row.Commit }</span>
+							if row.Message != "" {
+								{ row.Message }
+							}
+						</td>
+						<td>{ row.Trigger }</td>
+						<td>
+							<span class={ deploymentStatusClass(row.Status) }>{ row.Status }</span>
+							if row.Error != "" {
+								<span class="field-error cell-truncate" title={ row.Error }>{ row.Error }</span>
+							}
+						</td>
+						<td>{ row.Duration }</td>
+						<td>{ row.When }</td>
+						<td>
+							<button class="link-button" type="button" hx-get={ deploymentLogPath(view.SiteID, row.ID) } hx-target="#deployLog" hx-swap="innerHTML">Log</button>
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+	if view.Page > 1 || view.HasMore {
+		<nav class="pagination" aria-label="Deployment pages">
+			if view.Page > 1 {
+				<button class="link-button" type="button" hx-get={ pageURL(sitePathTo(view.SiteID, "deployments"), view.Page-1) } hx-target="#deployments" hx-swap="innerHTML">← Newer</button>
+			}
+			<span class="muted">Page { strconv.Itoa(view.Page) }</span>
+			if view.HasMore {
+				<button class="link-button" type="button" hx-get={ pageURL(sitePathTo(view.SiteID, "deployments"), view.Page+1) } hx-target="#deployments" hx-swap="innerHTML">Older →</button>
+			}
+		</nav>
+	}
+}
+
+// DeployLog is a deployment's build log; while it runs, new lines arrive
+// over server-sent events.
+templ DeployLog(view DeployLogView) {
+	<h3 class="section-title">Build log of deployment #{ strconv.FormatUint(view.DeploymentID, 10) } · { view.Status }</h3>
+	if view.Truncated {
+		<p class="muted">Only the newest lines are shown.</p>
+	}
+	if view.Live {
+		<div class="log-view" hx-ext="sse" sse-connect={ deploymentStreamPath(view) } sse-swap="line,done" hx-swap="beforeend" sse-close="done">
+			@logLines(view.Lines)
+		</div>
+	} else {
+		<div class="log-view">
+			@logLines(view.Lines)
+			if len(view.Lines) == 0 {
+				<div class="log-line log-system">No output.</div>
+			}
+		</div>
+	}
+}
+
+// logLines are build log lines.
+templ logLines(lines []LogLine) {
+	for _, line := range lines {
+		@LogLineView(line)
+	}
+}
+
+// LogLineView is one build log line (also sent over the live stream).
+templ LogLineView(line LogLine) {
+	<div class={ "log-line", logLineClass(line.Stream) }>{ line.Text }</div>
+}
+
+// LogDone ends a live build log.
+templ LogDone(status string) {
+	<div class="log-line log-system">— deployment { status } —</div>
+}
+
+// Activity is one page of a site's activity.
+templ Activity(view ActivityView) {
+	<div class="table-wrap">
+		<table class="data-table">
+			<thead>
+				<tr>
+					<th scope="col">Time</th>
+					<th scope="col">Action</th>
+					<th scope="col">From</th>
+					<th scope="col">Details</th>
+				</tr>
+			</thead>
+			<tbody>
+				if len(view.Rows) == 0 {
+					<tr class="empty-row">
+						<td colspan="4">No activity yet.</td>
+					</tr>
+				}
+				for _, row := range view.Rows {
+					<tr>
+						<td>{ row.When }</td>
+						<td class="mono">{ row.Action }</td>
+						<td class="mono">{ row.Source }</td>
+						<td class="cell-truncate">{ row.Detail }</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+	if view.Page > 1 || view.HasMore {
+		<nav class="pagination" aria-label="Activity pages">
+			if view.Page > 1 {
+				<button class="link-button" type="button" hx-get={ pageURL(sitePathTo(view.SiteID, "activity"), view.Page-1) } hx-target="#activity" hx-swap="innerHTML">← Newer</button>
+			}
+			<span class="muted">Page { strconv.Itoa(view.Page) }</span>
+			if view.HasMore {
+				<button class="link-button" type="button" hx-get={ pageURL(sitePathTo(view.SiteID, "activity"), view.Page+1) } hx-target="#activity" hx-swap="innerHTML">Older →</button>
+			}
+		</nav>
+	}
+}
+
+// Dockerfile shows the Dockerfile a site is built with.
+templ Dockerfile(view DockerfileView) {
+	<h3 class="section-title">{ view.Title }</h3>
+	if view.Problem != "" {
+		<p class="field-error">{ Sentence(view.Problem) }</p>
+	} else {
+		<pre class="code-view">{ view.Content }</pre>
+	}
+}

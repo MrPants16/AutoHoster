@@ -182,6 +182,11 @@ func TestCloneUpdateAndRemoteHead(t *testing.T) {
 		t.Errorf("update after a changed remote: %v", err)
 	}
 
+	var branch string
+	branch, err = runner.DefaultBranch(ctx, repoURL)
+	if err != nil || branch != "main" {
+		t.Errorf("default branch %q, %v", branch, err)
+	}
 	_, err = runner.RemoteHead(ctx, repoURL, "nope")
 	if !errors.Is(err, ErrNoBranch) {
 		t.Errorf("missing branch: %v", err)

@@ -1,0 +1,109 @@
+package components
+
+// SiteEdit is the "Edit site" form: the same fields as when hosting it,
+// except the folder. Saving queues a restart (port) or a rebuild (type or
+// settings) when needed.
+templ SiteEdit(page Page, view SiteEditView) {
+	@layout(page) {
+		<div class="page-header">
+			<a href={ templ.SafeURL(sitePath(view.ID)) }>← { view.Name }</a>
+			<h1 class="page-title">Edit site</h1>
+		</div>
+		@formError(view.Problem)
+		<form class="form panel" method="post" action={ templ.SafeURL(sitePath(view.ID)) }>
+			@csrfField(page)
+			<fieldset class="fieldset">
+				<legend class="section-title">Source</legend>
+				if view.HasRepo {
+					<label class="field">
+						<span class="field-label">Repository URL</span>
+						<input class="field-input" type="url" name="repoUrl" value={ view.Values.RepoURL } maxlength="512" required spellcheck="false"/>
+						<span class="field-hint">Changing it asks for your password again and deploys from the new repository.</span>
+					</label>
+					@fieldError(view.Errors, "repoUrl")
+					<label class="field">
+						<span class="field-label">Branch</span>
+						<input class="field-input" type="text" name="branch" value={ view.Values.Branch } maxlength="255" required spellcheck="false"/>
+					</label>
+					@fieldError(view.Errors, "branch")
+				} else {
+					<p class="muted">No repository: files are managed by hand and the site never updates on its own. A repository can't be added to an existing site yet.</p>
+					@fieldError(view.Errors, "repoUrl")
+				}
+			</fieldset>
+			<fieldset class="fieldset">
+				<legend class="section-title">Site</legend>
+				<label class="field">
+					<span class="field-label">Project name</span>
+					<input class="field-input" type="text" name="name" value={ view.Values.Name } maxlength="64" required/>
+				</label>
+				@fieldError(view.Errors, "name")
+				<div class="field">
+					<span class="field-label">Folder</span>
+					<span class="mono">{ view.Folder }</span>
+				</div>
+				<label class="field">
+					<span class="field-label">Port</span>
+					<input class="field-input field-number" type="number" name="port" value={ view.Values.Port } min="1024" max="65535" required/>
+					<span class="field-hint">A new port restarts the site on it. Update your reverse proxy afterwards.</span>
+				</label>
+				@fieldError(view.Errors, "port")
+				<label class="field">
+					<span class="field-label">Site type</span>
+					<select class="field-input" name="siteType" hx-get="/sites/new/type-fields" hx-trigger="change" hx-target="#typeFields" hx-swap="innerHTML">
+						@typeOptions(view.Types, view.Values.SiteType)
+					</select>
+				</label>
+				@fieldError(view.Errors, "siteType")
+				<div id="typeFields" class="fieldset">
+					@TypeFields(view.Fields)
+				</div>
+			</fieldset>
+			<details class="fieldset" open?={ hasAdvancedError(view.Errors) }>
+				<summary class="section-title">Advanced</summary>
+				@advancedFields(view.Values, view.Errors)
+			</details>
+			<div class="form-actions">
+				<button class="button" type="submit">Save</button>
+				<a href={ templ.SafeURL(sitePath(view.ID)) }>Cancel</a>
+			</div>
+		</form>
+	}
+}
+
+// SiteDelete asks to confirm deleting a site by typing its name.
+templ SiteDelete(page Page, view SiteDeleteView) {
+	@layout(page) {
+		<div class="page-header">
+			<a href={ templ.SafeURL(sitePath(view.ID)) }>← { view.Name }</a>
+			<h1 class="page-title">Delete site</h1>
+		</div>
+		<section class="panel">
+			<p>Deleting <strong>{ view.Name }</strong> stops it and removes its container and images. Its port becomes free.</p>
+			<p>Its files in <span class="mono">{ view.Folder }</span> and its data folder are <strong>kept</strong>: the site moves to the archive, which only admins see.</p>
+			<form class="form" method="post" action={ templ.SafeURL(sitePathTo(view.ID, "delete")) }>
+				@csrfField(page)
+				<label class="field">
+					<span class="field-label">Type the site's name to confirm</span>
+					<input class="field-input" type="text" name="confirmName" maxlength="64" required autocomplete="off"/>
+				</label>
+				@formError(view.Error)
+				<div class="form-actions">
+					<button class="button button-danger" type="submit">Delete site</button>
+					<a href={ templ.SafeURL(sitePath(view.ID)) }>Cancel</a>
+				</div>
+			</form>
+		</section>
+	}
+}
+
+// hasAdvancedError opens the advanced settings when one of them is wrong.
+func hasAdvancedError(errors map[string]string) bool {
+	var ok bool
+	_, ok = errors["healthCheckPath"]
+	if ok {
+		return true
+	}
+	_, ok = errors["dataMountPath"]
+	return ok
+}

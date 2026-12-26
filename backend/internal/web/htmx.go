@@ -13,6 +13,13 @@ package web
 //     (site names, ports, …) into localStorage; Back reloads from the server.
 //   - methodsThatUseUrlParams ["get"]: DELETE sends its fields in the body,
 //     not in the URL (URLs end up in logs).
+//   - responseHandling: besides 2xx, the short answers 409 (a job is still
+//     running, a port was just taken), 422 (check failed), 403 (refused) and
+//     429 (too many requests) are shown where the request came from. Other
+//     errors are not swapped in.
 const HtmxConfig string = `{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,` +
 	`"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true,` +
-	`"withCredentials":false,"methodsThatUseUrlParams":["get"]}`
+	`"withCredentials":false,"methodsThatUseUrlParams":["get"],` +
+	`"responseHandling":[{"code":"204","swap":false},{"code":"[23]..","swap":true},` +
+	`{"code":"^(409|422)$","swap":true},{"code":"^(403|429)$","swap":true,"error":true},` +
+	`{"code":"[45]..","swap":false,"error":true},{"code":"...","swap":false}]}`

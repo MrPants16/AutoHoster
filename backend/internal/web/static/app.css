@@ -537,3 +537,68 @@ code,
     padding: var(--spaceM);
   }
 }
+
+/* ── sites (ROADMAP Step 11) ─────────────────────────────────────────────── */
+
+.fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spaceM);
+  margin: 0;
+  padding: var(--fieldsetPadding);
+  border: var(--fieldsetBorder);
+}
+
+.plain-list {
+  margin: 0;
+  padding-left: var(--listIndent);
+}
+
+.confirm-panel {
+  margin-top: var(--spaceM);
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spaceM);
+}
+
+.site-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spaceS);
+}
+
+.log-view,
+.code-view {
+  max-height: var(--logMaxHeight);
+  margin: 0;
+  padding: var(--logPadding);
+  overflow: auto;
+  border-radius: var(--radiusMedium);
+  background: var(--colorLogBg);
+  color: var(--colorLogText);
+  font-family: var(--fontMono);
+  font-size: var(--fontSizeLog);
+  line-height: var(--lineHeightLog);
+  white-space: var(--whiteSpaceLog);
+}
+
+.log-stderr {
+  color: var(--colorLogStderr);
+}
+
+.log-system {
+  color: var(--colorLogSystem);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: var(--hiddenSize);
+  height: var(--hiddenSize);
+  overflow: hidden;
+  clip-path: var(--hiddenClip);
+  white-space: nowrap;
+}

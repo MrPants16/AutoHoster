@@ -12,25 +12,85 @@ import (
 	"time"
 )
 
+const archiveOwnSite = `-- name: ArchiveOwnSite :execrows
+UPDATE sites
+SET archived_at = ?, archived_owner = ?, owner_id = NULL,
+    host_port = NULL, status = 'archived', auto_deploy = FALSE, updated_at = archived_at
+WHERE id = ? AND owner_id = ? AND archived_at IS NULL
+`
+
+type ArchiveOwnSiteParams struct {
+	Now       sql.NullTime
+	OwnerName sql.NullString
+	ID        uint64
+	OwnerID   *uint64
+}
+
+// An owner deleting a site archives it, like the sites of a deleted account
+// (PLANNING.md §11): no owner, no port, files and data stay. The executor
+// then removes its container (job 'remove').
+func (q *Queries) ArchiveOwnSite(ctx context.Context, arg ArchiveOwnSiteParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, archiveOwnSite,
+		arg.Now,
+		arg.OwnerName,
+		arg.ID,
+		arg.OwnerID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const clearStoppedByAdmin = `-- name: ClearStoppedByAdmin :exec
+UPDATE sites SET stopped_by_admin = FALSE, updated_at = ?
+WHERE id = ? AND owner_id = ?
+`
+
+type ClearStoppedByAdminParams struct {
+	Now     time.Time
+	ID      uint64
+	OwnerID *uint64
+}
+
+func (q *Queries) ClearStoppedByAdmin(ctx context.Context, arg ClearStoppedByAdminParams) error {
+	_, err := q.db.ExecContext(ctx, clearStoppedByAdmin, arg.Now, arg.ID, arg.OwnerID)
+	return err
+}
+
+const countOwnSites = `-- name: CountOwnSites :one
+SELECT COUNT(*) FROM sites WHERE owner_id = ? AND archived_at IS NULL
+`
+
+func (q *Queries) CountOwnSites(ctx context.Context, ownerID *uint64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOwnSites, ownerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createSite = `-- name: CreateSite :execlastid
 INSERT INTO sites (owner_id, name, folder_name, repo_url, branch, site_type, type_config,
-                   host_port, container_port, auto_deploy, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   host_port, container_port, health_check_path, data_mount_path, auto_deploy,
+                   created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateSiteParams struct {
-	OwnerID       *uint64
-	Name          string
-	FolderName    string
-	RepoUrl       sql.NullString
-	Branch        sql.NullString
-	SiteType      SitesSiteType
-	TypeConfig    json.RawMessage
-	HostPort      *uint16
-	ContainerPort *uint16
-	AutoDeploy    bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	OwnerID         *uint64
+	Name            string
+	FolderName      string
+	RepoUrl         sql.NullString
+	Branch          sql.NullString
+	SiteType        SitesSiteType
+	TypeConfig      json.RawMessage
+	HostPort        *uint16
+	ContainerPort   *uint16
+	HealthCheckPath string
+	DataMountPath   string
+	AutoDeploy      bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 func (q *Queries) CreateSite(ctx context.Context, arg CreateSiteParams) (int64, error) {
@@ -44,6 +104,8 @@ func (q *Queries) CreateSite(ctx context.Context, arg CreateSiteParams) (int64, 
 		arg.TypeConfig,
 		arg.HostPort,
 		arg.ContainerPort,
+		arg.HealthCheckPath,
+		arg.DataMountPath,
 		arg.AutoDeploy,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -54,13 +116,25 @@ func (q *Queries) CreateSite(ctx context.Context, arg CreateSiteParams) (int64, 
 	return result.LastInsertId()
 }
 
+const folderNameTaken = `-- name: FolderNameTaken :one
+SELECT EXISTS(SELECT 1 FROM sites WHERE folder_name = ?)
+`
+
+// Folder names are unique for good: an archived site keeps its folder.
+func (q *Queries) FolderNameTaken(ctx context.Context, folderName string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, folderNameTaken, folderName)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const getOwnSite = `-- name: GetOwnSite :one
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, run_on,
        host_port, data_mount_path, data_size_bytes, stopped_by_admin, container_port,
        health_check_path, auto_deploy, poll_interval_sec, status, status_checked_at,
        started_at, restart_count, deployed_sha, last_deployed_at, created_at, updated_at
 FROM sites
-WHERE id = ? AND owner_id = ?
+WHERE id = ? AND owner_id = ? AND archived_at IS NULL
 `
 
 type GetOwnSiteParams struct {
@@ -133,10 +207,10 @@ func (q *Queries) GetOwnSite(ctx context.Context, arg GetOwnSiteParams) (GetOwnS
 }
 
 const listOwnSites = `-- name: ListOwnSites :many
-SELECT id, name, folder_name, repo_url, site_type, host_port, status, stopped_by_admin,
-       last_deployed_at, created_at
+SELECT id, name, folder_name, repo_url, branch, site_type, host_port, status, stopped_by_admin,
+       started_at, restart_count, deployed_sha, last_deployed_at, created_at
 FROM sites
-WHERE owner_id = ?
+WHERE owner_id = ? AND archived_at IS NULL
 ORDER BY name
 `
 
@@ -145,14 +219,19 @@ type ListOwnSitesRow struct {
 	Name           string
 	FolderName     string
 	RepoUrl        sql.NullString
+	Branch         sql.NullString
 	SiteType       SitesSiteType
 	HostPort       *uint16
 	Status         SitesStatus
 	StoppedByAdmin bool
+	StartedAt      sql.NullTime
+	RestartCount   uint32
+	DeployedSha    sql.NullString
 	LastDeployedAt sql.NullTime
 	CreatedAt      time.Time
 }
 
+// The site list (PLANNING.md §4.1): the account's own sites, admins too.
 func (q *Queries) ListOwnSites(ctx context.Context, ownerID *uint64) ([]ListOwnSitesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listOwnSites, ownerID)
 	if err != nil {
@@ -167,10 +246,14 @@ func (q *Queries) ListOwnSites(ctx context.Context, ownerID *uint64) ([]ListOwnS
 			&i.Name,
 			&i.FolderName,
 			&i.RepoUrl,
+			&i.Branch,
 			&i.SiteType,
 			&i.HostPort,
 			&i.Status,
 			&i.StoppedByAdmin,
+			&i.StartedAt,
+			&i.RestartCount,
+			&i.DeployedSha,
 			&i.LastDeployedAt,
 			&i.CreatedAt,
 		); err != nil {
@@ -185,4 +268,167 @@ func (q *Queries) ListOwnSites(ctx context.Context, ownerID *uint64) ([]ListOwnS
 		return nil, err
 	}
 	return items, nil
+}
+
+const listSiteActivity = `-- name: ListSiteActivity :many
+SELECT id, action, ip, detail, created_at
+FROM audit_log
+WHERE site_id = ? AND user_id = ?
+ORDER BY id DESC
+LIMIT ? OFFSET ?
+`
+
+type ListSiteActivityParams struct {
+	SiteID  *uint64
+	OwnerID *uint64
+	Limit   int32
+	Offset  int32
+}
+
+type ListSiteActivityRow struct {
+	ID        uint64
+	Action    string
+	Ip        string
+	Detail    []byte
+	CreatedAt time.Time
+}
+
+// One site's entries in its owner's audit log, newest first: what the owner
+// did, and what an admin did to the site (ip 'admin', never the admin's
+// name or address, which are only in the admin's own log).
+func (q *Queries) ListSiteActivity(ctx context.Context, arg ListSiteActivityParams) ([]ListSiteActivityRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSiteActivity,
+		arg.SiteID,
+		arg.OwnerID,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSiteActivityRow{}
+	for rows.Next() {
+		var i ListSiteActivityRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Action,
+			&i.Ip,
+			&i.Detail,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockOwnSite = `-- name: LockOwnSite :one
+SELECT id FROM sites WHERE id = ? AND owner_id = ? AND archived_at IS NULL FOR UPDATE
+`
+
+type LockOwnSiteParams struct {
+	ID      uint64
+	OwnerID *uint64
+}
+
+// Locks a site row while a job is queued for it, so two clicks can't both
+// pass the "no job is waiting" check.
+func (q *Queries) LockOwnSite(ctx context.Context, arg LockOwnSiteParams) (uint64, error) {
+	row := q.db.QueryRowContext(ctx, lockOwnSite, arg.ID, arg.OwnerID)
+	var id uint64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockSiteCreator = `-- name: LockSiteCreator :one
+SELECT max_sites, site_creation_blocked, status FROM users WHERE id = ? FOR UPDATE
+`
+
+type LockSiteCreatorRow struct {
+	MaxSites            uint32
+	SiteCreationBlocked bool
+	Status              UsersStatus
+}
+
+// Locks the account row while a site is created, so two forms sent at once
+// can't both pass the site limit.
+func (q *Queries) LockSiteCreator(ctx context.Context, id uint64) (LockSiteCreatorRow, error) {
+	row := q.db.QueryRowContext(ctx, lockSiteCreator, id)
+	var i LockSiteCreatorRow
+	err := row.Scan(&i.MaxSites, &i.SiteCreationBlocked, &i.Status)
+	return i, err
+}
+
+const siteNameTaken = `-- name: SiteNameTaken :one
+SELECT EXISTS(SELECT 1 FROM sites WHERE owner_id = ? AND name = ? AND id <> ?)
+`
+
+type SiteNameTakenParams struct {
+	OwnerID  *uint64
+	Name     string
+	ExceptID uint64
+}
+
+// Names are unique per owner (archived sites have no owner any more).
+func (q *Queries) SiteNameTaken(ctx context.Context, arg SiteNameTakenParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, siteNameTaken, arg.OwnerID, arg.Name, arg.ExceptID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const updateOwnSite = `-- name: UpdateOwnSite :execrows
+UPDATE sites
+SET name = ?, repo_url = ?, branch = ?,
+    site_type = ?, type_config = ?,
+    host_port = ?, container_port = ?,
+    health_check_path = ?, data_mount_path = ?,
+    auto_deploy = ?, updated_at = ?
+WHERE id = ? AND owner_id = ? AND archived_at IS NULL
+`
+
+type UpdateOwnSiteParams struct {
+	Name            string
+	RepoUrl         sql.NullString
+	Branch          sql.NullString
+	SiteType        SitesSiteType
+	TypeConfig      json.RawMessage
+	HostPort        *uint16
+	ContainerPort   *uint16
+	HealthCheckPath string
+	DataMountPath   string
+	AutoDeploy      bool
+	UpdatedAt       time.Time
+	ID              uint64
+	OwnerID         *uint64
+}
+
+func (q *Queries) UpdateOwnSite(ctx context.Context, arg UpdateOwnSiteParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateOwnSite,
+		arg.Name,
+		arg.RepoUrl,
+		arg.Branch,
+		arg.SiteType,
+		arg.TypeConfig,
+		arg.HostPort,
+		arg.ContainerPort,
+		arg.HealthCheckPath,
+		arg.DataMountPath,
+		arg.AutoDeploy,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.OwnerID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

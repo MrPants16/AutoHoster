@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -633,5 +634,52 @@ func TestSiteWithoutDeployCannotStart(t *testing.T) {
 	var err error = env.run(id, store.JobsActionStart)
 	if err == nil || !executor.IsPermanent(err) || !strings.Contains(err.Error(), "not been deployed") {
 		t.Errorf("start before deploy: %v", err)
+	}
+}
+
+// TestRemoveArchivedSite: deleting a site archives it; the 'remove' job
+// then takes away its container, network and images, never its files. A
+// site that isn't archived is never removed.
+func TestRemoveArchivedSite(t *testing.T) {
+	var env *deployEnv = newDeployEnv(t)
+	var id uint64
+	var port int
+	id, port = env.addSite(testSite{folder: "gone", siteType: sitetypes.Static, files: map[string]string{"index.html": "<p>bye</p>"}})
+	if err := env.run(id, store.JobsActionRebuild); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := get(t, port, "/"); status != http.StatusOK {
+		t.Fatalf("site not up: %d", status)
+	}
+	var err error = env.run(id, store.JobsActionRemove)
+	if err == nil || !executor.IsPermanent(err) {
+		t.Fatalf("remove of a site that isn't archived: %v", err)
+	}
+	if status, _ := get(t, port, "/"); status != http.StatusOK {
+		t.Fatal("a live site was touched by remove")
+	}
+	_, err = env.runtime.Exec("UPDATE sites SET archived_at = NOW(6), archived_owner = 'x', owner_id = NULL, host_port = NULL, status = 'archived' WHERE id = ?", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = env.run(id, store.JobsActionRemove); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	var ctx context.Context = context.Background()
+	if _, err = env.docker.InspectContainer(ctx, siteruntime.ContainerName(id)); !errors.Is(err, dockerapi.ErrNotFound) {
+		t.Errorf("container still there: %v", err)
+	}
+	var images []dockerapi.ImageInfo
+	images, err = env.docker.ListImages(ctx, map[string]string{siteruntime.LabelSite: fmt.Sprint(id)})
+	if err != nil || len(images) != 0 {
+		t.Errorf("%d images left (%v)", len(images), err)
+	}
+	var path string
+	path, _ = env.sites.SitePath("gone")
+	if _, err = os.Stat(filepath.Join(path, "index.html")); err != nil {
+		t.Errorf("site files gone: %v", err)
+	}
+	if err = env.run(id, store.JobsActionRemove); err != nil {
+		t.Errorf("second remove: %v", err)
 	}
 }

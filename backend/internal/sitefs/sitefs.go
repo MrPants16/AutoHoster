@@ -172,6 +172,35 @@ func (r *Root) CreateSite(folder string) error {
 	return nil
 }
 
+// RemoveEmptySite takes away a site folder that CreateSite just made, when
+// creating the site failed afterwards. It only removes an empty folder:
+// anything with files in it stays.
+func (r *Root) RemoveEmptySite(folder string) error {
+	var err error = ValidateFolderName(folder)
+	if err != nil {
+		return err
+	}
+	var root *os.Root
+	root, err = r.openRoot()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	var entries []fs.DirEntry
+	entries, err = fs.ReadDir(root.FS(), folder)
+	if err != nil {
+		return fmt.Errorf("read site folder: %w", err)
+	}
+	if len(entries) > 0 {
+		return errors.New("the site folder is not empty")
+	}
+	err = root.Remove(folder)
+	if err != nil {
+		return fmt.Errorf("remove site folder: %w", err)
+	}
+	return nil
+}
+
 // OpenSite opens a site's folder for file access. The folder must be a
 // plain folder, not a symlink.
 func (r *Root) OpenSite(folder string) (*SiteDir, error) {

@@ -25,3 +25,7 @@ WHERE id = sqlc.arg(id);
 -- name: SetSiteStopped :exec
 UPDATE sites SET status = 'stopped', started_at = NULL, updated_at = sqlc.arg(now), status_checked_at = updated_at
 WHERE id = sqlc.arg(id) AND archived_at IS NULL;
+
+-- name: GetArchivedSite :one
+-- An archived site, for the 'remove' job (GetSiteForExecutor skips them).
+SELECT id FROM sites WHERE id = ? AND archived_at IS NOT NULL;

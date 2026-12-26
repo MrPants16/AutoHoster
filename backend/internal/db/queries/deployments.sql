@@ -34,7 +34,13 @@ ORDER BY id LIMIT ?;
 -- name: ListDeploymentsForSite :many
 SELECT id, commit_sha, commit_msg, trigger_type, triggered_by, status, artifact_ref, error,
        started_at, finished_at, created_at
-FROM deployments WHERE site_id = ? ORDER BY id DESC LIMIT ?;
+FROM deployments WHERE site_id = ? ORDER BY id DESC LIMIT ? OFFSET ?;
+
+-- name: GetSiteDeployment :one
+-- A deployment, only if it belongs to the given site (the routes load the
+-- site with authz first, then the deployment through this).
+SELECT id, commit_sha, commit_msg, trigger_type, status, error, started_at, finished_at, created_at
+FROM deployments WHERE id = ? AND site_id = ?;
 
 -- name: LatestHealthyArtifact :one
 -- The image of the newest healthy deployment, to recreate a container (for

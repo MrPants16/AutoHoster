@@ -136,6 +136,47 @@ func (q *Queries) GetDeployment(ctx context.Context, id uint64) (Deployment, err
 	return i, err
 }
 
+const getSiteDeployment = `-- name: GetSiteDeployment :one
+SELECT id, commit_sha, commit_msg, trigger_type, status, error, started_at, finished_at, created_at
+FROM deployments WHERE id = ? AND site_id = ?
+`
+
+type GetSiteDeploymentParams struct {
+	ID     uint64
+	SiteID uint64
+}
+
+type GetSiteDeploymentRow struct {
+	ID          uint64
+	CommitSha   sql.NullString
+	CommitMsg   sql.NullString
+	TriggerType DeploymentsTriggerType
+	Status      DeploymentsStatus
+	Error       sql.NullString
+	StartedAt   sql.NullTime
+	FinishedAt  sql.NullTime
+	CreatedAt   time.Time
+}
+
+// A deployment, only if it belongs to the given site (the routes load the
+// site with authz first, then the deployment through this).
+func (q *Queries) GetSiteDeployment(ctx context.Context, arg GetSiteDeploymentParams) (GetSiteDeploymentRow, error) {
+	row := q.db.QueryRowContext(ctx, getSiteDeployment, arg.ID, arg.SiteID)
+	var i GetSiteDeploymentRow
+	err := row.Scan(
+		&i.ID,
+		&i.CommitSha,
+		&i.CommitMsg,
+		&i.TriggerType,
+		&i.Status,
+		&i.Error,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const latestHealthyArtifact = `-- name: LatestHealthyArtifact :one
 SELECT artifact_ref FROM deployments
 WHERE site_id = ? AND status = 'healthy' AND artifact_ref IS NOT NULL
@@ -203,12 +244,13 @@ func (q *Queries) ListDeployLogs(ctx context.Context, arg ListDeployLogsParams) 
 const listDeploymentsForSite = `-- name: ListDeploymentsForSite :many
 SELECT id, commit_sha, commit_msg, trigger_type, triggered_by, status, artifact_ref, error,
        started_at, finished_at, created_at
-FROM deployments WHERE site_id = ? ORDER BY id DESC LIMIT ?
+FROM deployments WHERE site_id = ? ORDER BY id DESC LIMIT ? OFFSET ?
 `
 
 type ListDeploymentsForSiteParams struct {
 	SiteID uint64
 	Limit  int32
+	Offset int32
 }
 
 type ListDeploymentsForSiteRow struct {
@@ -226,7 +268,7 @@ type ListDeploymentsForSiteRow struct {
 }
 
 func (q *Queries) ListDeploymentsForSite(ctx context.Context, arg ListDeploymentsForSiteParams) ([]ListDeploymentsForSiteRow, error) {
-	rows, err := q.db.QueryContext(ctx, listDeploymentsForSite, arg.SiteID, arg.Limit)
+	rows, err := q.db.QueryContext(ctx, listDeploymentsForSite, arg.SiteID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,8 +19,10 @@ import (
 
 	"github.com/mrpants16/autohoster/backend/internal/accounts"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/ratelimit"
+	"github.com/mrpants16/autohoster/backend/internal/sitefs"
 	"github.com/mrpants16/autohoster/backend/internal/web"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
 )
@@ -72,19 +75,29 @@ type Options struct {
 	Queries *store.Queries
 	// Ports is the port range and port assignment. Nil only in tests without
 	// a database.
-	Ports  *ports.Service
+	Ports *ports.Service
+	// SQL runs the transactions of the site forms (create, edit, delete).
+	// Nil only in tests without a database.
+	SQL *sql.DB
+	// Git checks repository URLs on the "Host a site" form (git ls-remote).
+	Git gitops.Runner
+	// Now is the clock; nil means time.Now.
+	Now    func() time.Time
 	Logger *slog.Logger
 }
 
 // Server holds the dashboard and webhook handlers.
 type Server struct {
-	options   Options
-	logger    *slog.Logger
-	assets    *web.Assets
-	accounts  *accounts.Service
-	limits    authLimits
-	dashboard http.Handler
-	webhook   http.Handler
+	options    Options
+	logger     *slog.Logger
+	assets     *web.Assets
+	accounts   *accounts.Service
+	limits     authLimits
+	siteLimits siteLimits
+	sites      *sitefs.Root
+	confirmKey []byte
+	dashboard  http.Handler
+	webhook    http.Handler
 }
 
 // errorRenderer answers a request with a generic error page. cause is
@@ -111,12 +124,30 @@ func New(options Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The sites folder is needed by the site routes, which all need the
+	// database too; tests without a database may leave it out.
+	var sites *sitefs.Root
+	if options.Queries != nil || options.SitesRoot != "" {
+		sites, err = sitefs.New(options.SitesRoot)
+		if err != nil {
+			return nil, fmt.Errorf("server: %w", err)
+		}
+	}
+	if options.Now == nil {
+		options.Now = time.Now
+	}
+	if options.Git.Timeout == 0 {
+		options.Git.Timeout = repoCheckTimeout
+	}
 	var server *Server = &Server{
-		options:  options,
-		logger:   options.Logger,
-		assets:   assets,
-		accounts: options.Accounts,
-		limits:   newAuthLimits(),
+		options:    options,
+		logger:     options.Logger,
+		assets:     assets,
+		accounts:   options.Accounts,
+		limits:     newAuthLimits(),
+		siteLimits: newSiteLimits(),
+		sites:      sites,
+		confirmKey: deriveConfirmKey(options.CSRFKey),
 	}
 	server.dashboard = server.dashboardRoutes()
 	server.webhook = server.webhookRoutes()
@@ -195,6 +226,33 @@ func (s *Server) dashboardRoutes() http.Handler {
 			user.Post("/account/sessions/revoke-all", s.handleRevokeOtherSessions)
 			user.Post("/account/sessions/{publicID}/revoke", s.handleRevokeSession)
 			user.Get("/audit", s.handleAudit)
+
+			// Sites (ROUTES.md §2–§3). Every route with a {siteID} loads the
+			// site through loadOwnSite: another account's site is a 404.
+			user.Get("/sites/rows", s.handleSiteRows)
+			user.Get("/sites/new", s.handleNewSite)
+			user.Get("/sites/new/type-fields", s.handleTypeFields)
+			user.Post("/sites/new/check", s.handleFullCheck)
+			user.Post("/sites/new/check/{field}", s.handleFieldCheck)
+			user.Post("/sites", s.handleCreateSite)
+			user.Route("/sites/{siteID}", func(site chi.Router) {
+				site.Get("/", s.handleSitePage)
+				site.Post("/", s.handleUpdateSite)
+				site.Get("/status", s.handleSiteStatus)
+				site.Get("/edit", s.handleEditSite)
+				site.Get("/delete", s.handleDeletePage)
+				site.With(s.requireReauthFor(sitePathFor)).Post("/delete", s.handleDeleteSite)
+				site.Post("/check", s.handleSiteAction(store.JobsActionCheck))
+				site.Post("/rebuild", s.handleSiteAction(store.JobsActionRebuild))
+				site.Post("/start", s.handleSiteAction(store.JobsActionStart))
+				site.Post("/stop", s.handleSiteAction(store.JobsActionStop))
+				site.Post("/restart", s.handleSiteAction(store.JobsActionRestart))
+				site.Get("/activity", s.handleSiteActivity)
+				site.Get("/dockerfile", s.handleDockerfile)
+				site.Get("/deployments", s.handleDeployments)
+				site.Get("/deployments/{deploymentID}/logs", s.handleDeployLog)
+				site.Get("/deployments/{deploymentID}/logs/stream", s.handleDeployLogStream)
+			})
 		})
 
 		// Admins only. Everyone else, logged in or not, gets 404, so these
@@ -237,11 +295,6 @@ func (s *Server) webhookRoutes() http.Handler {
 	handler = logRequests(s.logger.With(slog.String("listener", "webhook")))(handler)
 	handler = withClientIP(s.options.TrustedProxies)(handler)
 	return handler
-}
-
-// handleHome renders the site list.
-func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, http.StatusOK, components.Home(s.page(r, "Sites")))
 }
 
 // page builds the data every full page needs.

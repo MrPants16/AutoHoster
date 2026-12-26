@@ -718,8 +718,8 @@ Files, logs and settings of a user's sites are private and never shown here.
 
 #### Archived sites — `GET /admin/archived` (admins only, hidden from everyone else)
 
-When an account is deleted, its sites move here: containers stopped and removed, images
-kept for a while, **site folder and persistent data kept untouched**.
+When an account is deleted, or an owner deletes one of their sites, the sites move here:
+containers stopped and removed, **site folder and persistent data kept untouched**.
 
 ```
 Archived sites
@@ -1296,8 +1296,10 @@ The detailed build order for these phases, with a "Done when" check per step, is
 
 - **Databases for hosted sites** (MySQL / Postgres / Redis per site?): to be discussed
   later.
-- When an **owner deletes their own site**: remove its files and data, or archive it
-  like a deleted account's sites?
+- ~~When an owner deletes their own site~~ → **archived for now** (Step 11): the same
+  as a deleted account's site: no owner, port released, container, network and images
+  removed, site folder, data folder and folder name kept. Still open: whether owners
+  should instead be able to remove the files for good.
 - Git hosts to support: GitHub only, or also GitLab / Gitea?
 - Will the webhook port be reachable from the internet, or LAN/VPN only (polling only)?
 - Single server only for now, or multi-host early?
