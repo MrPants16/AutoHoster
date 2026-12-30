@@ -208,7 +208,7 @@ Same as `/register/2fa`. On success the reset token is used up, all old sessions
 gone, and a new session is created → `303 /`.
 
 ### `GET /static/{file}` — `public`
-Embedded assets (`htmx.min.js`, `htmx-sse.js`, `tokens.css`, `app.css`), served only under
+Embedded assets (`htmx.min.js`, `htmx-sse.js`, `app.js`, `tokens.css`, `app.css`), served only under
 their content-hashed names (e.g. `app.3f2a1b9c0d4e5f60.css`; the plain name is `404`).
 `Cache-Control: public, max-age=31536000, immutable`, `ETag`. Unknown → `404`. No cookies.
 
@@ -324,16 +324,19 @@ Type settings (only the ones for the chosen type are read):
 ## 3. One site (`user`, own sites only)
 
 ### `GET /sites/{siteId}` — `user`
-Site detail page: header with status and buttons, info block, deployments, activity.
-Usage tiles and the live container log come with the monitor (Step 13); sites without
-repo get the Files panel in Step 12.
+Site detail page: header with status and buttons, usage tiles, info block, Files panel
+(sites without a repository), deployments, live container log, activity.
 
 ### `GET /sites/{siteId}/status` — `user`
 Fragment: status pill + action buttons (enabled/disabled by state). Polled every 5 s.
 
 ### `GET /sites/{siteId}/metrics?range={range}` — `user`
-`range`: `1h` (default) \| `24h` \| `7d`. Fragment: CPU, memory, network (Gbps), data size
-tiles with inline SVG sparklines.
+`range`: `1h` (default; anything else counts as `1h`) \| `24h` \| `7d`. Fragment: tiles
+for CPU (100 % = one core, with the limit), memory (with the limit), network rx/tx
+(Gbps), data size, health check time, uptime and restarts, with inline SVG sparklines
+(60 points over the range, gaps where the site wasn't running). Polled every 15 s.
+Numbers older than 2 minutes are shown as "—". Read from MySQL only (the executor's
+monitor writes them).
 
 ### `GET /sites/{siteId}/activity?page={n}` — `user`
 Fragment: this site's audit entries (including admin start/stop/restart).
@@ -391,11 +394,18 @@ waiting or running (one at a time), `429` rate limit (60/min per account).
 | `GET /sites/{siteId}/deployments/{deploymentId}/logs/stream?after={lineId}` | — | **SSE** while the build runs: `event: line` (`data:` an escaped `<div>` line), then `event: done` (`data:` the final status). At most 8 streams per account, 30 min each |
 | `POST /sites/{siteId}/deployments/{deploymentId}/rollback` *(Phase 3)* | — | `202`: rollback job queued; `400` if image no longer kept |
 
-### `GET /sites/{siteId}/logs/stream?tail={n}` — `user` · Step 13 (needs the monitor)
-**SSE** of the container's stdout/stderr. `tail`: 0–500 (default 100).
-Events: `event: line` with `data: {"t":"05:10:31","s":"stdout","l":"…"}` (JSON, text
-escaped on render). Stream ends when the container stops or after 30 min (client
-reconnects).
+### `GET /sites/{siteId}/logs/stream?tail={n}` — `user`
+**SSE** of the container's stdout/stderr. `tail`: 0–500 (default 100; anything else
+`400`). Events: `event: line` with an `id:` (the line's id) and `data:` an escaped
+`<div>` line ("05:10:31  text", stderr and AutoHoster's own notes styled apart). After
+a reconnect the browser's `Last-Event-ID` makes it go on after the last line it got
+(no tail). The stream runs until the page is closed or 30 min (the browser reconnects);
+"The container is not running." is shown while it's stopped.
+`serve` never reads Docker: opening the stream sets a `log_watches` row (refreshed every
+15 s, valid 45 s); while it's valid the executor follows the container and writes the
+lines to `container_logs`. Lines are deleted 5 min after nobody watches and after 1 h at
+the latest; at most 5 000 per site and 100 a second are kept. Shares the limit of 8
+streams per account with the build logs.
 
 ### Env vars — Phase 2, `user` + `reauth`
 
@@ -541,7 +551,7 @@ additionally see account-level events (§4.5), never file paths of others' sites
 | Route | Access | Input | Returns |
 |---|---|---|---|
 | `GET /admin/accounts/{userId}` | admin | `done` (notice) | Profile page: account info, actions (none for admins), usage table (name, port, status, CPU, memory, net Gbps, data size, uptime, restarts). **Nothing else about the sites** |
-| `GET /admin/accounts/{userId}/sites/rows` *(monitor step)* | admin | — | Fragment: the usage rows, polled every 5 s once usage is measured |
+| `GET /admin/accounts/{userId}/sites/rows` | admin | — | Fragment: the usage rows (same columns as the profile, with ⚠ for down, CPU or memory ≥ 90 % of the limit, 3+ restarts), polled every 5 s; `404` unknown account |
 | `POST /admin/accounts/{userId}/limit` | admin + reauth | `maxSites` (0–1000) | `303` → profile `?done=limit`; `422` profile with the field error |
 | `POST /admin/accounts/{userId}/block` | admin | `blocked` = `true` \| `false` | `303` → profile `?done=blocked` / `unblocked`; `400` other values |
 | `POST /admin/accounts/{userId}/reset` | admin + reauth | `confirm=yes` | `200` profile with a one-time **reset link** (shown once, valid 24 h); password and 2FA cleared, user logged out everywhere; `422` without `confirm` |
@@ -554,7 +564,8 @@ are unknown ids, unfinished sign-ups and malformed ids (`0`, `01`, `abc`).
 Every admin action is written to the audit log as the **admin's** entry (their IP),
 with the account's username in the details, so the account never sees an admin's IP:
 `invite_create`, `invite_revoke`, `account_limit`, `account_block`, `account_unblock`,
-`account_disable`, `account_enable`, `reset_link_create`.
+`account_disable`, `account_enable`, `reset_link_create`, `admin_site_start`,
+`admin_site_stop`, `admin_site_restart`.
 
 ### Other users' sites — usage & control only
 
@@ -562,11 +573,16 @@ with the account's username in the details, so the account never sees an admin's
 |---|---|---|---|
 | `POST /admin/accounts/{userId}/sites/{siteId}/start` | admin | — | `202` updated usage row; clears `stopped_by_admin` |
 | `POST /admin/accounts/{userId}/sites/{siteId}/stop` | admin | — | `202` updated usage row; sets `stopped_by_admin` |
-| `POST /admin/accounts/{userId}/sites/{siteId}/restart` | admin | — | `202` updated usage row |
+| `POST /admin/accounts/{userId}/sites/{siteId}/restart` | admin | — | `202` updated usage row; clears `stopped_by_admin` |
 
-- `{siteId}` must belong to `{userId}`, else `404`.
-- `409` if a job for the site is already running.
-- The owner sees each action in their site's activity.
+- `{siteId}` must belong to `{userId}`, and `{userId}` must be a user (not an admin),
+  else `404`.
+- `409` (the row with a message) if a job for the site is already waiting or running.
+- Rate limit: 60 a minute per admin (the same as the owner's buttons).
+- Audit: the admin's own entry `admin_site_start` / `admin_site_stop` /
+  `admin_site_restart` (their IP, the account's username and the site's name). The
+  owner's site gets `site_start` / `site_stop` / `site_restart` with source `admin`, so
+  they see it in their activity but never who or from where.
 - There are **no** admin routes for another user's files, data, logs, env vars,
   settings, deployments, edit, rebuild or delete.
 
@@ -601,9 +617,10 @@ with the account's username in the details, so the account never sees an admin's
 | `GET /sites/{siteId}/logs/stream` | SSE | live |
 | `GET /sites/{siteId}/deployments/{deploymentId}/logs/stream` | SSE | live |
 
-Polling pauses while the browser tab is hidden. This is done by a small vendored script
-that cancels requests in `htmx:beforeRequest`, because HTMX's filter expressions
-(`every 5s [condition]`) need `eval`, which the CSP forbids.
+Polling pauses while the browser tab is hidden. `app.js` cancels polled requests
+(`hx-trigger="every …"`) in `htmx:beforeRequest`, because HTMX's filter expressions
+(`every 5s [condition]`) need `eval`, which the CSP forbids. It also keeps the live log
+to its newest 2 000 lines and scrolled to the bottom while the reader is there.
 
 ---
 

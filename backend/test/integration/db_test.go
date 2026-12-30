@@ -18,8 +18,8 @@ import (
 
 // schemaTables are all tables the migrations create.
 var schemaTables []string = []string{
-	"admins", "audit_log", "auth_flows", "deploy_logs", "deployments", "invites", "jobs",
-	"sessions", "settings", "site_metrics", "sites", "users",
+	"admins", "audit_log", "auth_flows", "container_logs", "deploy_logs", "deployments", "invites", "jobs",
+	"log_watches", "sessions", "settings", "site_metrics", "sites", "users",
 }
 
 // listTables returns the tables in the test database.

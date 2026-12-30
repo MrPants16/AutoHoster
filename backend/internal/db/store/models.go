@@ -73,6 +73,67 @@ func AllAuthFlowsKindValues() []AuthFlowsKind {
 	}
 }
 
+type ContainerLogsStream string
+
+const (
+	ContainerLogsStreamStdout ContainerLogsStream = "stdout"
+	ContainerLogsStreamStderr ContainerLogsStream = "stderr"
+	ContainerLogsStreamSystem ContainerLogsStream = "system"
+)
+
+func (e *ContainerLogsStream) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ContainerLogsStream(s)
+	case string:
+		*e = ContainerLogsStream(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ContainerLogsStream: %T", src)
+	}
+	return nil
+}
+
+type NullContainerLogsStream struct {
+	ContainerLogsStream ContainerLogsStream
+	Valid               bool // Valid is true if ContainerLogsStream is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullContainerLogsStream) Scan(value interface{}) error {
+	if value == nil {
+		ns.ContainerLogsStream, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ContainerLogsStream.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullContainerLogsStream) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ContainerLogsStream), nil
+}
+
+func (e ContainerLogsStream) Valid() bool {
+	switch e {
+	case ContainerLogsStreamStdout,
+		ContainerLogsStreamStderr,
+		ContainerLogsStreamSystem:
+		return true
+	}
+	return false
+}
+
+func AllContainerLogsStreamValues() []ContainerLogsStream {
+	return []ContainerLogsStream{
+		ContainerLogsStreamStdout,
+		ContainerLogsStreamStderr,
+		ContainerLogsStreamSystem,
+	}
+}
+
 type DeployLogsStream string
 
 const (
@@ -701,6 +762,15 @@ type AuthFlow struct {
 	ExpiresAt   time.Time
 }
 
+type ContainerLog struct {
+	ID        uint64
+	SiteID    uint64
+	Stream    ContainerLogsStream
+	Line      string
+	LoggedAt  time.Time
+	CreatedAt time.Time
+}
+
 type DeployLog struct {
 	ID           uint64
 	DeploymentID uint64
@@ -750,6 +820,11 @@ type Job struct {
 	RunAfter      sql.NullTime
 	RunningSiteID *uint64
 	Action        JobsAction
+}
+
+type LogWatch struct {
+	SiteID       uint64
+	WatchedUntil time.Time
 }
 
 type Session struct {
@@ -803,6 +878,14 @@ type Site struct {
 	LastDeployedAt  sql.NullTime
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	CpuPercent      sql.NullFloat64
+	CpuLimitPercent sql.NullFloat64
+	MemBytes        *uint64
+	MemLimit        *uint64
+	NetRxGbps       sql.NullFloat64
+	NetTxGbps       sql.NullFloat64
+	HealthMs        *uint32
+	MetricsAt       sql.NullTime
 }
 
 type SiteMetric struct {

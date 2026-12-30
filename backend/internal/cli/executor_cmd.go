@@ -5,12 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/dockerapi"
 	"github.com/mrpants16/autohoster/backend/internal/executor"
 	"github.com/mrpants16/autohoster/backend/internal/gitops"
+	"github.com/mrpants16/autohoster/backend/internal/monitor"
 	siteruntime "github.com/mrpants16/autohoster/backend/internal/runtime"
 	"github.com/mrpants16/autohoster/backend/internal/sitedata"
 	"github.com/mrpants16/autohoster/backend/internal/sitefs"
@@ -58,9 +61,43 @@ func (a *app) runExecutor(ctx context.Context, args []string) int {
 		logger.Error("the executor can't start", "err", err)
 		return exitError
 	}
-	err = running.Run(ctx)
+	var sites *monitor.Monitor
+	sites, err = monitor.New(monitor.Options{
+		DB: database, Docker: pipeline.Docker, Data: pipeline.Data, Logger: logger,
+		Interval: settings.Executor.MonitorInterval, Retention: settings.Executor.MetricsRetention,
+		HealthHost: pipeline.HealthHost,
+	})
 	if err != nil {
-		logger.Error("executor stopped with an error", "err", err)
+		logger.Error("the executor can't start", "err", err)
+		return exitError
+	}
+	var logs *monitor.LogFollower
+	logs, err = monitor.NewLogFollower(monitor.LogOptions{DB: database, Docker: pipeline.Docker, Logger: logger})
+	if err != nil {
+		logger.Error("the executor can't start", "err", err)
+		return exitError
+	}
+
+	// The job queue, the status monitor and the live logs run side by side;
+	// when one stops with an error, the others are stopped too.
+	var runCtx context.Context
+	var stop context.CancelFunc
+	runCtx, stop = context.WithCancel(ctx)
+	defer stop()
+	var group sync.WaitGroup
+	var failed atomic.Bool
+	for name, run := range map[string]func(context.Context) error{"executor": running.Run, "monitor": sites.Run, "live logs": logs.Run} {
+		group.Go(func() {
+			var runErr error = run(runCtx)
+			if runErr != nil {
+				logger.Error(name+" stopped with an error", "err", runErr)
+				failed.Store(true)
+			}
+			stop()
+		})
+	}
+	group.Wait()
+	if failed.Load() {
 		return exitError
 	}
 	return exitOK

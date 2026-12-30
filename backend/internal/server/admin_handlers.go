@@ -232,34 +232,11 @@ func (s *Server) renderAdminProfile(w http.ResponseWriter, r *http.Request, stat
 	if view.LimitValue == "" {
 		view.LimitValue = strconv.FormatUint(uint64(profile.MaxSites), 10)
 	}
-	var now time.Time = time.Now()
+	var now time.Time = s.options.Now()
 	for _, site := range profile.Sites {
-		view.Sites = append(view.Sites, siteUsageRow(site, now))
+		view.Sites = append(view.Sites, siteUsageRow(site, profile.ID, profile.IsAdmin, now))
 	}
 	s.render(w, r, status, components.AdminProfile(s.page(r, profile.Username), view))
-}
-
-// siteUsageRow formats one site's usage.
-func siteUsageRow(site accounts.SiteUsage, now time.Time) components.SiteUsageRow {
-	var row components.SiteUsageRow = components.SiteUsageRow{
-		Name:           site.Name,
-		Port:           "—",
-		Status:         site.Status,
-		StoppedByAdmin: site.StoppedByAdmin,
-		DataSize:       "—",
-		Uptime:         "—",
-		Restarts:       site.RestartCount,
-	}
-	if site.HostPort != nil {
-		row.Port = strconv.FormatUint(uint64(*site.HostPort), 10)
-	}
-	if site.DataSizeBytes != nil {
-		row.DataSize = formatBytes(*site.DataSizeBytes)
-	}
-	if site.StartedAt != nil && site.Status == "up" {
-		row.Uptime = formatUptime(now.Sub(*site.StartedAt))
-	}
-	return row
 }
 
 // formatBytes shows a size in binary units ("40 MiB", "1.2 GiB").

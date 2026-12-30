@@ -202,7 +202,8 @@ func (c *Client) ListContainers(ctx context.Context, labels map[string]string) (
 // LogOptions select container log output.
 type LogOptions struct {
 	Follow     bool
-	Tail       int // lines from the end; 0 = all
+	Tail       int       // lines from the end; 0 = all
+	Since      time.Time // only lines after this time; zero = all
 	Timestamps bool
 }
 
@@ -220,6 +221,9 @@ func (c *Client) Logs(ctx context.Context, id string, options LogOptions, stdout
 	}
 	if options.Timestamps {
 		query.Set("timestamps", "1")
+	}
+	if !options.Since.IsZero() {
+		query.Set("since", strconv.FormatFloat(float64(options.Since.UnixNano())/1e9, 'f', 9, 64))
 	}
 	var response *http.Response
 	var err error
@@ -272,16 +276,21 @@ func Demultiplex(source io.Reader, stdout io.Writer, stderr io.Writer) error {
 	}
 }
 
-// Stats is one sample of a container's resource use.
+// Stats is one sample of a container's resource use. CPU use is a pair of
+// counters: the caller works out the share between two samples, so one
+// call returns at once (one-shot) instead of waiting a second for Docker's
+// own second sample.
 type Stats struct {
-	CPUPercent float64
+	CPUTotal   uint64 // ns of CPU time the container used, ever
+	SystemCPU  uint64 // ns of CPU time of the whole host, ever
+	OnlineCPUs uint64
 	MemBytes   uint64
 	MemLimit   uint64
 	NetRxBytes uint64
 	NetTxBytes uint64
 }
 
-// statsJSON mirrors GET /containers/{id}/stats?stream=0.
+// statsJSON mirrors GET /containers/{id}/stats?stream=0&one-shot=1.
 type statsJSON struct {
 	CPUStats struct {
 		CPUUsage struct {
@@ -290,12 +299,6 @@ type statsJSON struct {
 		SystemUsage uint64 `json:"system_cpu_usage"`
 		OnlineCPUs  uint64 `json:"online_cpus"`
 	} `json:"cpu_stats"`
-	PreCPUStats struct {
-		CPUUsage struct {
-			TotalUsage uint64 `json:"total_usage"`
-		} `json:"cpu_usage"`
-		SystemUsage uint64 `json:"system_cpu_usage"`
-	} `json:"precpu_stats"`
 	MemoryStats struct {
 		Usage uint64            `json:"usage"`
 		Limit uint64            `json:"limit"`
@@ -311,25 +314,22 @@ type statsJSON struct {
 func (c *Client) Stats(ctx context.Context, id string) (Stats, error) {
 	var query url.Values = url.Values{}
 	query.Set("stream", "0")
+	query.Set("one-shot", "1")
 	var raw statsJSON
 	var err error = c.doJSON(ctx, http.MethodGet, "/containers/"+id+"/stats", query, nil, &raw)
 	if err != nil {
 		return Stats{}, err
 	}
-	var stats Stats = Stats{MemLimit: raw.MemoryStats.Limit}
-	stats.MemBytes = raw.MemoryStats.Usage
+	var stats Stats = Stats{
+		CPUTotal:   raw.CPUStats.CPUUsage.TotalUsage,
+		SystemCPU:  raw.CPUStats.SystemUsage,
+		OnlineCPUs: raw.CPUStats.OnlineCPUs,
+		MemBytes:   raw.MemoryStats.Usage,
+		MemLimit:   raw.MemoryStats.Limit,
+	}
 	var inactive uint64 = raw.MemoryStats.Stats["inactive_file"]
 	if inactive < stats.MemBytes {
 		stats.MemBytes -= inactive // what `docker stats` shows
-	}
-	var cpuDelta float64 = float64(raw.CPUStats.CPUUsage.TotalUsage) - float64(raw.PreCPUStats.CPUUsage.TotalUsage)
-	var systemDelta float64 = float64(raw.CPUStats.SystemUsage) - float64(raw.PreCPUStats.SystemUsage)
-	if cpuDelta > 0 && systemDelta > 0 {
-		var cpus float64 = float64(raw.CPUStats.OnlineCPUs)
-		if cpus == 0 {
-			cpus = 1
-		}
-		stats.CPUPercent = cpuDelta / systemDelta * cpus * 100
 	}
 	for _, network := range raw.Networks {
 		stats.NetRxBytes += network.RxBytes

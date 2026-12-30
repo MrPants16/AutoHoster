@@ -3,40 +3,42 @@ package config
 // Names of every setting. All of them live in the .env file; an environment
 // variable with the same name overrides the file.
 const (
-	KeyBaseURL            string = "AUTOHOSTER_BASE_URL"
-	KeyListenAddr         string = "AUTOHOSTER_LISTEN_ADDR"
-	KeyWebhookListenAddr  string = "AUTOHOSTER_WEBHOOK_LISTEN_ADDR"
-	KeyTrustedProxies     string = "AUTOHOSTER_TRUSTED_PROXIES"
-	KeyDBHost             string = "AUTOHOSTER_DB_HOST"
-	KeyDBPort             string = "AUTOHOSTER_DB_PORT"
-	KeyDBName             string = "AUTOHOSTER_DB_NAME"
-	KeyDBUser             string = "AUTOHOSTER_DB_USER"
-	KeyDBPassword         string = "AUTOHOSTER_DB_PASSWORD" // #nosec G101 -- the setting's name, not a password
-	KeyDBMigrateUser      string = "AUTOHOSTER_DB_MIGRATE_USER"
-	KeyDBMigratePassword  string = "AUTOHOSTER_DB_MIGRATE_PASSWORD" // #nosec G101 -- the setting's name, not a password
-	KeyDBTLS              string = "AUTOHOSTER_DB_TLS"
-	KeyDBTLSCAFile        string = "AUTOHOSTER_DB_TLS_CA_FILE"
-	KeyMasterKey          string = "AUTOHOSTER_MASTER_KEY"
-	KeySitesRoot          string = "AUTOHOSTER_SITES_ROOT"
-	KeyDataRoot           string = "AUTOHOSTER_DATA_ROOT"
-	KeyDockerHost         string = "AUTOHOSTER_DOCKER_HOST"
-	KeyExecutorWorkers    string = "AUTOHOSTER_EXECUTOR_WORKERS"
-	KeySiteBindAddr       string = "AUTOHOSTER_SITE_BIND_ADDR"
-	KeySiteMemoryMB       string = "AUTOHOSTER_SITE_MEMORY_MB"
-	KeySiteCPUs           string = "AUTOHOSTER_SITE_CPUS"
-	KeySitePids           string = "AUTOHOSTER_SITE_PIDS"
-	KeyBuildMemoryMB      string = "AUTOHOSTER_BUILD_MEMORY_MB"
-	KeyBuildTimeoutMin    string = "AUTOHOSTER_BUILD_TIMEOUT_MIN"
-	KeyHealthTimeoutSec   string = "AUTOHOSTER_HEALTH_TIMEOUT_SEC"
-	KeyGitCAFile          string = "AUTOHOSTER_GIT_CA_FILE"
-	KeyUploadMaxFileMB    string = "AUTOHOSTER_UPLOAD_MAX_FILE_MB"
-	KeyUploadMaxTotalMB   string = "AUTOHOSTER_UPLOAD_MAX_TOTAL_MB"
-	KeyUploadMaxFiles     string = "AUTOHOSTER_UPLOAD_MAX_FILES"
-	KeyUploadMinFreeMB    string = "AUTOHOSTER_UPLOAD_MIN_FREE_MB"
-	KeyBackupDir          string = "AUTOHOSTER_BACKUP_DIR"
-	KeyBackupAgeRecipient string = "AUTOHOSTER_BACKUP_AGE_RECIPIENT"
-	KeyLogLevel           string = "AUTOHOSTER_LOG_LEVEL"
-	KeyLogFormat          string = "AUTOHOSTER_LOG_FORMAT"
+	KeyBaseURL              string = "AUTOHOSTER_BASE_URL"
+	KeyListenAddr           string = "AUTOHOSTER_LISTEN_ADDR"
+	KeyWebhookListenAddr    string = "AUTOHOSTER_WEBHOOK_LISTEN_ADDR"
+	KeyTrustedProxies       string = "AUTOHOSTER_TRUSTED_PROXIES"
+	KeyDBHost               string = "AUTOHOSTER_DB_HOST"
+	KeyDBPort               string = "AUTOHOSTER_DB_PORT"
+	KeyDBName               string = "AUTOHOSTER_DB_NAME"
+	KeyDBUser               string = "AUTOHOSTER_DB_USER"
+	KeyDBPassword           string = "AUTOHOSTER_DB_PASSWORD" // #nosec G101 -- the setting's name, not a password
+	KeyDBMigrateUser        string = "AUTOHOSTER_DB_MIGRATE_USER"
+	KeyDBMigratePassword    string = "AUTOHOSTER_DB_MIGRATE_PASSWORD" // #nosec G101 -- the setting's name, not a password
+	KeyDBTLS                string = "AUTOHOSTER_DB_TLS"
+	KeyDBTLSCAFile          string = "AUTOHOSTER_DB_TLS_CA_FILE"
+	KeyMasterKey            string = "AUTOHOSTER_MASTER_KEY"
+	KeySitesRoot            string = "AUTOHOSTER_SITES_ROOT"
+	KeyDataRoot             string = "AUTOHOSTER_DATA_ROOT"
+	KeyDockerHost           string = "AUTOHOSTER_DOCKER_HOST"
+	KeyExecutorWorkers      string = "AUTOHOSTER_EXECUTOR_WORKERS"
+	KeySiteBindAddr         string = "AUTOHOSTER_SITE_BIND_ADDR"
+	KeySiteMemoryMB         string = "AUTOHOSTER_SITE_MEMORY_MB"
+	KeySiteCPUs             string = "AUTOHOSTER_SITE_CPUS"
+	KeySitePids             string = "AUTOHOSTER_SITE_PIDS"
+	KeyBuildMemoryMB        string = "AUTOHOSTER_BUILD_MEMORY_MB"
+	KeyBuildTimeoutMin      string = "AUTOHOSTER_BUILD_TIMEOUT_MIN"
+	KeyHealthTimeoutSec     string = "AUTOHOSTER_HEALTH_TIMEOUT_SEC"
+	KeyMonitorIntervalSec   string = "AUTOHOSTER_MONITOR_INTERVAL_SEC"
+	KeyMetricsRetentionDays string = "AUTOHOSTER_METRICS_RETENTION_DAYS"
+	KeyGitCAFile            string = "AUTOHOSTER_GIT_CA_FILE"
+	KeyUploadMaxFileMB      string = "AUTOHOSTER_UPLOAD_MAX_FILE_MB"
+	KeyUploadMaxTotalMB     string = "AUTOHOSTER_UPLOAD_MAX_TOTAL_MB"
+	KeyUploadMaxFiles       string = "AUTOHOSTER_UPLOAD_MAX_FILES"
+	KeyUploadMinFreeMB      string = "AUTOHOSTER_UPLOAD_MIN_FREE_MB"
+	KeyBackupDir            string = "AUTOHOSTER_BACKUP_DIR"
+	KeyBackupAgeRecipient   string = "AUTOHOSTER_BACKUP_AGE_RECIPIENT"
+	KeyLogLevel             string = "AUTOHOSTER_LOG_LEVEL"
+	KeyLogFormat            string = "AUTOHOSTER_LOG_FORMAT"
 	// KeyDevMySQLRootPassword is read only by deploy/dev/compose.yaml.
 	KeyDevMySQLRootPassword string = "AUTOHOSTER_DEV_MYSQL_ROOT_PASSWORD" // #nosec G101 -- the setting's name, not a password
 )
@@ -78,6 +80,8 @@ var allKeys []keySpec = []keySpec{
 	{name: KeyBuildMemoryMB, defaultValue: "2048"},
 	{name: KeyBuildTimeoutMin, defaultValue: "20"},
 	{name: KeyHealthTimeoutSec, defaultValue: "60"},
+	{name: KeyMonitorIntervalSec, defaultValue: "15"},
+	{name: KeyMetricsRetentionDays, defaultValue: "7"},
 	{name: KeyGitCAFile},
 	{name: KeyUploadMaxFileMB, defaultValue: "100"},
 	{name: KeyUploadMaxTotalMB, defaultValue: "1024"},
@@ -103,7 +107,7 @@ var commandKeys map[Command][]string = map[Command][]string{
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
 		KeyMasterKey, KeySitesRoot, KeyDataRoot, KeyDockerHost, KeyExecutorWorkers,
 		KeySiteBindAddr, KeySiteMemoryMB, KeySiteCPUs, KeySitePids, KeyBuildMemoryMB, KeyBuildTimeoutMin,
-		KeyHealthTimeoutSec, KeyGitCAFile, KeyLogLevel, KeyLogFormat,
+		KeyHealthTimeoutSec, KeyMonitorIntervalSec, KeyMetricsRetentionDays, KeyGitCAFile, KeyLogLevel, KeyLogFormat,
 	},
 	CommandMigrate: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS, KeyDBTLSCAFile,

@@ -219,14 +219,28 @@ type AdminAccountsView struct {
 }
 
 // SiteUsageRow is what an admin sees of another account's site.
+// It holds only name, port, status and usage numbers (PLANNING.md §5),
+// plus the ids the Start / Stop / Restart buttons need.
 type SiteUsageRow struct {
+	ID             uint64
+	UserID         uint64
 	Name           string
 	Port           string
 	Status         string
 	StoppedByAdmin bool
+	CPU            string
+	Memory         string
+	Net            string
 	DataSize       string
 	Uptime         string
-	Restarts       uint32
+	Restarts       string
+	Warnings       UsageWarnings
+	// Controls: the account is a user (admins' sites can't be controlled
+	// from here).
+	Controls bool
+	// Message answers a Start / Stop / Restart.
+	Message string
+	Problem bool
 }
 
 // AdminProfileView is a user profile for admins.

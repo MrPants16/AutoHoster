@@ -42,22 +42,6 @@ func (q *Queries) ArchiveOwnSite(ctx context.Context, arg ArchiveOwnSiteParams) 
 	return result.RowsAffected()
 }
 
-const clearStoppedByAdmin = `-- name: ClearStoppedByAdmin :exec
-UPDATE sites SET stopped_by_admin = FALSE, updated_at = ?
-WHERE id = ? AND owner_id = ?
-`
-
-type ClearStoppedByAdminParams struct {
-	Now     time.Time
-	ID      uint64
-	OwnerID *uint64
-}
-
-func (q *Queries) ClearStoppedByAdmin(ctx context.Context, arg ClearStoppedByAdminParams) error {
-	_, err := q.db.ExecContext(ctx, clearStoppedByAdmin, arg.Now, arg.ID, arg.OwnerID)
-	return err
-}
-
 const countOwnSites = `-- name: CountOwnSites :one
 SELECT COUNT(*) FROM sites WHERE owner_id = ? AND archived_at IS NULL
 `
@@ -132,7 +116,8 @@ const getOwnSite = `-- name: GetOwnSite :one
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, run_on,
        host_port, data_mount_path, data_size_bytes, stopped_by_admin, container_port,
        health_check_path, auto_deploy, poll_interval_sec, status, status_checked_at,
-       started_at, restart_count, deployed_sha, last_deployed_at, created_at, updated_at
+       started_at, restart_count, deployed_sha, last_deployed_at, created_at, updated_at,
+       cpu_percent, cpu_limit_percent, mem_bytes, mem_limit, net_rx_gbps, net_tx_gbps, health_ms, metrics_at
 FROM sites
 WHERE id = ? AND owner_id = ? AND archived_at IS NULL
 `
@@ -168,6 +153,14 @@ type GetOwnSiteRow struct {
 	LastDeployedAt  sql.NullTime
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+	CpuPercent      sql.NullFloat64
+	CpuLimitPercent sql.NullFloat64
+	MemBytes        *uint64
+	MemLimit        *uint64
+	NetRxGbps       sql.NullFloat64
+	NetTxGbps       sql.NullFloat64
+	HealthMs        *uint32
+	MetricsAt       sql.NullTime
 }
 
 // The only way to load one site for its owner (authz.LoadOwnSite): a site of
@@ -202,13 +195,117 @@ func (q *Queries) GetOwnSite(ctx context.Context, arg GetOwnSiteParams) (GetOwnS
 		&i.LastDeployedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CpuPercent,
+		&i.CpuLimitPercent,
+		&i.MemBytes,
+		&i.MemLimit,
+		&i.NetRxGbps,
+		&i.NetTxGbps,
+		&i.HealthMs,
+		&i.MetricsAt,
 	)
 	return i, err
 }
 
+const listContainerLogs = `-- name: ListContainerLogs :many
+SELECT id, stream, line, logged_at FROM container_logs
+WHERE site_id = ? AND id > ?
+ORDER BY id LIMIT ?
+`
+
+type ListContainerLogsParams struct {
+	SiteID  uint64
+	AfterID uint64
+	Limit   int32
+}
+
+type ListContainerLogsRow struct {
+	ID       uint64
+	Stream   ContainerLogsStream
+	Line     string
+	LoggedAt time.Time
+}
+
+func (q *Queries) ListContainerLogs(ctx context.Context, arg ListContainerLogsParams) ([]ListContainerLogsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listContainerLogs, arg.SiteID, arg.AfterID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListContainerLogsRow{}
+	for rows.Next() {
+		var i ListContainerLogsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Stream,
+			&i.Line,
+			&i.LoggedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNewestContainerLogs = `-- name: ListNewestContainerLogs :many
+SELECT id, stream, line, logged_at FROM container_logs
+WHERE site_id = ? AND id > ?
+ORDER BY id DESC LIMIT ?
+`
+
+type ListNewestContainerLogsParams struct {
+	SiteID  uint64
+	AfterID uint64
+	Limit   int32
+}
+
+type ListNewestContainerLogsRow struct {
+	ID       uint64
+	Stream   ContainerLogsStream
+	Line     string
+	LoggedAt time.Time
+}
+
+// The newest lines after a given id, newest first (the stream reverses them).
+func (q *Queries) ListNewestContainerLogs(ctx context.Context, arg ListNewestContainerLogsParams) ([]ListNewestContainerLogsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNewestContainerLogs, arg.SiteID, arg.AfterID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNewestContainerLogsRow{}
+	for rows.Next() {
+		var i ListNewestContainerLogsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Stream,
+			&i.Line,
+			&i.LoggedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOwnSites = `-- name: ListOwnSites :many
 SELECT id, name, folder_name, repo_url, branch, site_type, host_port, status, stopped_by_admin,
-       started_at, restart_count, deployed_sha, last_deployed_at, created_at
+       started_at, restart_count, deployed_sha, last_deployed_at, created_at,
+       cpu_percent, mem_bytes, net_rx_gbps, net_tx_gbps, metrics_at
 FROM sites
 WHERE owner_id = ? AND archived_at IS NULL
 ORDER BY name
@@ -229,6 +326,11 @@ type ListOwnSitesRow struct {
 	DeployedSha    sql.NullString
 	LastDeployedAt sql.NullTime
 	CreatedAt      time.Time
+	CpuPercent     sql.NullFloat64
+	MemBytes       *uint64
+	NetRxGbps      sql.NullFloat64
+	NetTxGbps      sql.NullFloat64
+	MetricsAt      sql.NullTime
 }
 
 // The site list (PLANNING.md §4.1): the account's own sites, admins too.
@@ -256,6 +358,11 @@ func (q *Queries) ListOwnSites(ctx context.Context, ownerID *uint64) ([]ListOwnS
 			&i.DeployedSha,
 			&i.LastDeployedAt,
 			&i.CreatedAt,
+			&i.CpuPercent,
+			&i.MemBytes,
+			&i.NetRxGbps,
+			&i.NetTxGbps,
+			&i.MetricsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -330,6 +437,63 @@ func (q *Queries) ListSiteActivity(ctx context.Context, arg ListSiteActivityPara
 	return items, nil
 }
 
+const listSiteMetricBuckets = `-- name: ListSiteMetricBuckets :many
+SELECT CAST(FLOOR(UNIX_TIMESTAMP(sampled_at) / CAST(? AS UNSIGNED)) AS SIGNED) AS bucket,
+       CAST(AVG(cpu_percent) AS DOUBLE) AS cpu_percent,
+       CAST(MAX(mem_bytes) AS UNSIGNED) AS mem_bytes,
+       CAST(AVG(net_rx_gbps) AS DOUBLE) AS net_rx_gbps,
+       CAST(AVG(net_tx_gbps) AS DOUBLE) AS net_tx_gbps
+FROM site_metrics
+WHERE site_id = ? AND sampled_at >= ?
+GROUP BY bucket
+ORDER BY bucket
+`
+
+type ListSiteMetricBucketsParams struct {
+	BucketSeconds int64
+	SiteID        uint64
+	Since         time.Time
+}
+
+type ListSiteMetricBucketsRow struct {
+	Bucket     int64
+	CpuPercent float64
+	MemBytes   int64
+	NetRxGbps  float64
+	NetTxGbps  float64
+}
+
+// One site's samples since a time, averaged (memory: the highest) per
+// bucket of bucket_seconds, for the usage sparklines.
+func (q *Queries) ListSiteMetricBuckets(ctx context.Context, arg ListSiteMetricBucketsParams) ([]ListSiteMetricBucketsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSiteMetricBuckets, arg.BucketSeconds, arg.SiteID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSiteMetricBucketsRow{}
+	for rows.Next() {
+		var i ListSiteMetricBucketsRow
+		if err := rows.Scan(
+			&i.Bucket,
+			&i.CpuPercent,
+			&i.MemBytes,
+			&i.NetRxGbps,
+			&i.NetTxGbps,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockOwnSite = `-- name: LockOwnSite :one
 SELECT id FROM sites WHERE id = ? AND owner_id = ? AND archived_at IS NULL FOR UPDATE
 `
@@ -365,6 +529,29 @@ func (q *Queries) LockSiteCreator(ctx context.Context, id uint64) (LockSiteCreat
 	var i LockSiteCreatorRow
 	err := row.Scan(&i.MaxSites, &i.SiteCreationBlocked, &i.Status)
 	return i, err
+}
+
+const setStoppedByAdmin = `-- name: SetStoppedByAdmin :exec
+UPDATE sites SET stopped_by_admin = ?, updated_at = ?
+WHERE id = ? AND owner_id = ?
+`
+
+type SetStoppedByAdminParams struct {
+	StoppedByAdmin bool
+	Now            time.Time
+	ID             uint64
+	OwnerID        *uint64
+}
+
+// Set by an admin's Stop, cleared by any Start or Restart (owner or admin).
+func (q *Queries) SetStoppedByAdmin(ctx context.Context, arg SetStoppedByAdminParams) error {
+	_, err := q.db.ExecContext(ctx, setStoppedByAdmin,
+		arg.StoppedByAdmin,
+		arg.Now,
+		arg.ID,
+		arg.OwnerID,
+	)
+	return err
 }
 
 const siteNameTaken = `-- name: SiteNameTaken :one
@@ -431,4 +618,21 @@ func (q *Queries) UpdateOwnSite(ctx context.Context, arg UpdateOwnSiteParams) (i
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const watchContainerLog = `-- name: WatchContainerLog :exec
+INSERT INTO log_watches (site_id, watched_until) VALUES (?, ?)
+ON DUPLICATE KEY UPDATE watched_until = GREATEST(watched_until, VALUES(watched_until))
+`
+
+type WatchContainerLogParams struct {
+	SiteID       uint64
+	WatchedUntil time.Time
+}
+
+// The owner has the live log open: the executor follows the container's
+// output until watched_until (refreshed while the stream runs).
+func (q *Queries) WatchContainerLog(ctx context.Context, arg WatchContainerLogParams) error {
+	_, err := q.db.ExecContext(ctx, watchContainerLog, arg.SiteID, arg.WatchedUntil)
+	return err
 }

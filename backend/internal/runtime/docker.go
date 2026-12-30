@@ -256,9 +256,22 @@ func (d *Docker) Remove(ctx context.Context, siteID uint64) error {
 	return d.client.RemoveNetwork(ctx, NetworkName(siteID))
 }
 
-// Logs streams the container's output (tail lines, then follow).
-func (d *Docker) Logs(ctx context.Context, siteID uint64, tail int, follow bool, stdout io.Writer, stderr io.Writer) error {
-	return d.client.Logs(ctx, ContainerName(siteID), dockerapi.LogOptions{Follow: follow, Tail: tail, Timestamps: true}, stdout, stderr)
+// Logs streams the container's output with timestamps: tail lines (or the
+// lines after since), then, with follow, new lines until the container
+// stops or ctx is canceled.
+func (d *Docker) Logs(ctx context.Context, siteID uint64, tail int, since time.Time, follow bool, stdout io.Writer, stderr io.Writer) error {
+	return d.client.Logs(ctx, ContainerName(siteID), dockerapi.LogOptions{Follow: follow, Tail: tail, Since: since, Timestamps: true}, stdout, stderr)
+}
+
+// Stats returns one resource sample of the site's running container.
+func (d *Docker) Stats(ctx context.Context, siteID uint64) (dockerapi.Stats, error) {
+	return d.client.Stats(ctx, ContainerName(siteID))
+}
+
+// CPULimitPercent is the containers' CPU limit as `docker stats` counts it
+// (100 = one core); 0 when there is none.
+func (d *Docker) CPULimitPercent() float64 {
+	return float64(d.limits.NanoCPUs) / 1e7
 }
 
 // PruneImages keeps the newest keep images of a site (for rollback,

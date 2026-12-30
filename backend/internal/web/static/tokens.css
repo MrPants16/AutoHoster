@@ -144,6 +144,22 @@
   --lineHeightLog: 1.45;
   --whiteSpaceLog: pre-wrap;
 
+  /* usage tiles and sparklines (site page, Step 13) */
+  --colorChartCpu: #0969da;
+  --colorChartMemory: #8250df;
+  --colorChartRx: #1a7f37;
+  --colorChartTx: #bc4c00;
+  --colorWarnMark: #9a6700;
+  --tileMinWidth: 150px;
+  --tileColumns: repeat(auto-fill, minmax(var(--tileMinWidth), 1fr));
+  --tilePadding: var(--spaceM);
+  --tileGap: var(--spaceM);
+  --fontSizeTileValue: 18px;
+  --sparklineHeight: 32px;
+  --sparklineStroke: 1.5px;
+  --sparklineFill: none;
+  --liveLogHeight: 320px;
+
   /* fieldsets of the site form */
   --fieldsetBorder: 0;
   --fieldsetPadding: 0;
@@ -202,5 +218,10 @@
     --colorLogText: #e6edf3;
     --colorLogStderr: #ff7b72;
     --colorLogSystem: #8b949e;
+    --colorChartCpu: #4493f8;
+    --colorChartMemory: #ab7df8;
+    --colorChartRx: #3fb950;
+    --colorChartTx: #db6d28;
+    --colorWarnMark: #d29922;
   }
 }

@@ -16,6 +16,7 @@ templ SitePage(page Page, view SitePageView) {
 			<p class="notice" role="status">{ view.Notice }</p>
 		}
 		@SiteStatus(view.Status)
+		@SiteUsage(view.Usage)
 		<section class="panel section">
 			<dl class="facts">
 				for _, fact := range view.Facts {
@@ -38,10 +39,7 @@ templ SitePage(page Page, view SitePageView) {
 			</div>
 			<div id="deployLog" aria-live="polite"></div>
 		</section>
-		<section class="panel section">
-			<h2 class="section-title">Live log</h2>
-			<p class="muted">The container's own output comes with the monitor (ROADMAP Step 13). Until then the build log above shows each deployment's output.</p>
-		</section>
+		@LiveLog(view.ID)
 		<section class="panel section">
 			<h2 class="section-title">Activity</h2>
 			<div id="activity">

@@ -66,7 +66,27 @@ WHERE id = ? AND status = 'disabled'
 -- What an admin may see of another account's sites: name, port, status and
 -- usage numbers. Nothing else (no folder, repo, settings or secrets), so a
 -- template can't show more by mistake.
-SELECT id, name, host_port, status, data_size_bytes, started_at, restart_count, stopped_by_admin
+SELECT id, name, host_port, status, data_size_bytes, started_at, restart_count, stopped_by_admin,
+       cpu_percent, cpu_limit_percent, mem_bytes, mem_limit, net_rx_gbps, net_tx_gbps, metrics_at
 FROM sites
 WHERE owner_id = ? AND archived_at IS NULL
 ORDER BY name;
+
+-- name: GetSiteUsageForOwner :one
+-- One row of the usage table (after an admin's Start / Stop / Restart).
+SELECT id, name, host_port, status, data_size_bytes, started_at, restart_count, stopped_by_admin,
+       cpu_percent, cpu_limit_percent, mem_bytes, mem_limit, net_rx_gbps, net_tx_gbps, metrics_at
+FROM sites
+WHERE id = sqlc.arg(id) AND owner_id = sqlc.arg(owner_id) AND archived_at IS NULL;
+
+-- name: LockSiteForAdminControl :one
+-- loadSiteForAdminControl (PLANNING.md §5): a site of a user (never of an
+-- admin, who are managed in MySQL) that an admin may start, stop or
+-- restart. Only the name is read, for the audit log.
+SELECT s.id, s.name, u.username
+FROM sites s
+JOIN users u ON u.id = s.owner_id
+WHERE s.id = sqlc.arg(id) AND s.owner_id = sqlc.arg(owner_id) AND s.archived_at IS NULL
+  AND u.status <> 'setup'
+  AND NOT EXISTS (SELECT 1 FROM admins a WHERE a.user_id = s.owner_id)
+FOR UPDATE;

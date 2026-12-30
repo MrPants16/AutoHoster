@@ -68,14 +68,69 @@ type AccountSummary struct {
 }
 
 // SiteUsage is what an admin may see of another account's site.
+// It has only the site's id, name, port, status and usage numbers
+// (PLANNING.md §5; a test checks the fields).
 type SiteUsage struct {
-	Name           string
-	HostPort       *uint16
-	Status         string
-	StoppedByAdmin bool
-	RestartCount   uint32
-	DataSizeBytes  *uint64
-	StartedAt      *time.Time
+	ID              uint64
+	Name            string
+	HostPort        *uint16
+	Status          string
+	StoppedByAdmin  bool
+	RestartCount    uint32
+	DataSizeBytes   *uint64
+	StartedAt       *time.Time
+	CPUPercent      *float64
+	CPULimitPercent *float64
+	MemBytes        *uint64
+	MemLimit        *uint64
+	NetRxGbps       *float64
+	NetTxGbps       *float64
+	MetricsAt       *time.Time
+}
+
+// siteUsageOf copies a usage row; both queries return the same columns.
+func siteUsageOf(row store.ListSiteUsageForOwnerRow) SiteUsage {
+	return SiteUsage{
+		ID:              row.ID,
+		Name:            row.Name,
+		HostPort:        row.HostPort,
+		Status:          string(row.Status),
+		StoppedByAdmin:  row.StoppedByAdmin,
+		RestartCount:    row.RestartCount,
+		DataSizeBytes:   row.DataSizeBytes,
+		StartedAt:       timePointer(row.StartedAt),
+		CPUPercent:      floatPointer(row.CpuPercent),
+		CPULimitPercent: floatPointer(row.CpuLimitPercent),
+		MemBytes:        row.MemBytes,
+		MemLimit:        row.MemLimit,
+		NetRxGbps:       floatPointer(row.NetRxGbps),
+		NetTxGbps:       floatPointer(row.NetTxGbps),
+		MetricsAt:       timePointer(row.MetricsAt),
+	}
+}
+
+// floatPointer turns a nullable number into a pointer.
+func floatPointer(value sql.NullFloat64) *float64 {
+	if !value.Valid {
+		return nil
+	}
+	var copied float64 = value.Float64
+	return &copied
+}
+
+// SiteUsage returns one site's usage row for an admin: a site of the
+// account, not archived. ErrNotFound otherwise.
+func (s *Service) SiteUsage(ctx context.Context, ownerID uint64, siteID uint64) (SiteUsage, error) {
+	var row store.GetSiteUsageForOwnerRow
+	var err error
+	row, err = s.queries.GetSiteUsageForOwner(ctx, store.GetSiteUsageForOwnerParams{ID: siteID, OwnerID: &ownerID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return SiteUsage{}, ErrNotFound
+	}
+	if err != nil {
+		return SiteUsage{}, fmt.Errorf("read site usage: %w", err)
+	}
+	return siteUsageOf(store.ListSiteUsageForOwnerRow(row)), nil
 }
 
 // AccountProfile is a user profile for admins.
@@ -224,15 +279,7 @@ func (s *Service) Profile(ctx context.Context, userID uint64) (AccountProfile, e
 		return AccountProfile{}, fmt.Errorf("list site usage: %w", err)
 	}
 	for _, site := range sites {
-		profile.Sites = append(profile.Sites, SiteUsage{
-			Name:           site.Name,
-			HostPort:       site.HostPort,
-			Status:         string(site.Status),
-			StoppedByAdmin: site.StoppedByAdmin,
-			RestartCount:   site.RestartCount,
-			DataSizeBytes:  site.DataSizeBytes,
-			StartedAt:      timePointer(site.StartedAt),
-		})
+		profile.Sites = append(profile.Sites, siteUsageOf(site))
 	}
 	return profile, nil
 }

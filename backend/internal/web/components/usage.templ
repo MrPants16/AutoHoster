@@ -1,0 +1,166 @@
+package components
+
+
+
+// SiteUsage is the usage tiles of a site's page, refreshed every 15 s
+// (GET /sites/{id}/metrics). The numbers are the executor's newest sample;
+// the sparklines cover the chosen range.
+templ SiteUsage(view UsageView) {
+	<section class="panel section" id="siteUsage" hx-get={ usagePath(view.SiteID, view.Range) } hx-trigger="every 15s" hx-swap="outerHTML">
+		<div class="page-header">
+			<h2 class="section-title">Usage</h2>
+			<span class="top-bar-spacer"></span>
+			<div class="button-row" role="group" aria-label="Time range of the charts">
+				for _, choice := range UsageRanges {
+					<button
+						class="button button-secondary range-button"
+						type="button"
+						aria-pressed={ pressed(choice.Key == view.Range) }
+						hx-get={ usagePath(view.SiteID, choice.Key) }
+						hx-target="#siteUsage"
+						hx-swap="outerHTML"
+					>{ choice.Label }</button>
+				}
+			</div>
+		</div>
+		if !view.Numbers.Fresh {
+			<p class="muted">No live numbers right now: the site isn't running, or the monitor hasn't checked it yet.</p>
+		}
+		<div class="usage-tiles">
+			<div class="usage-tile">
+				<div class="usage-label">CPU</div>
+				<div class="usage-value">{ view.Numbers.CPU }</div>
+				<div class="usage-of">{ view.Numbers.CPUOf }</div>
+				@sparkline(view.CPU)
+			</div>
+			<div class="usage-tile">
+				<div class="usage-label">Memory</div>
+				<div class="usage-value">{ view.Numbers.Memory }</div>
+				<div class="usage-of">{ view.Numbers.MemoryOf }</div>
+				@sparkline(view.Memory)
+			</div>
+			<div class="usage-tile">
+				<div class="usage-label">Network (Gbps)</div>
+				<div class="usage-value"><span class="key-rx">↓ { view.Numbers.NetRx }</span> <span class="key-tx">↑ { view.Numbers.NetTx }</span></div>
+				<div class="usage-of">received · sent</div>
+				@sparkline(view.Network)
+			</div>
+			<div class="usage-tile">
+				<div class="usage-label">Data</div>
+				<div class="usage-value">{ view.Numbers.Data }</div>
+				<div class="usage-of">persistent data folder</div>
+			</div>
+			<div class="usage-tile">
+				<div class="usage-label">Health check</div>
+				<div class="usage-value">{ view.Numbers.Health }</div>
+				<div class="usage-of">answer time</div>
+			</div>
+			<div class="usage-tile">
+				<div class="usage-label">Uptime</div>
+				<div class="usage-value">{ view.Numbers.Uptime }</div>
+				<div class="usage-of">since the container started</div>
+			</div>
+			<div class="usage-tile">
+				<div class="usage-label">Restarts</div>
+				<div class="usage-value">{ view.Numbers.Restarts }</div>
+				<div class="usage-of">crashes restarted by Docker</div>
+			</div>
+		</div>
+	</section>
+}
+
+// sparkline is a tiny inline SVG chart (styled by CSS classes only).
+templ sparkline(chart Sparkline) {
+	<svg class="sparkline" viewBox={ sparkViewBox() } preserveAspectRatio="none" role="img" aria-label={ chart.Label }>
+		for _, line := range chart.Lines {
+			for _, points := range line.Points {
+				<polyline class={ line.Class } points={ points } vector-effect="non-scaling-stroke"></polyline>
+			}
+		}
+	</svg>
+}
+
+// LiveLog is the container's own output (stdout and stderr) over SSE. The
+// executor follows it only while this page is open.
+templ LiveLog(siteID uint64) {
+	<section class="panel section">
+		<h2 class="section-title">Live log</h2>
+		<p class="muted">The container's output, newest at the bottom. Only you can see it. Lines are collected only while this page is open and deleted a few minutes after you close it.</p>
+		<div class="log-view log-live" id="liveLog" aria-live="off" hx-ext="sse" sse-connect={ logStreamPath(siteID) } sse-swap="line" hx-swap="beforeend"></div>
+	</section>
+}
+
+// UsageRows is the body of an admin's usage table, refreshed every 5 s
+// (GET /admin/accounts/{id}/sites/rows).
+templ UsageRows(userID uint64, sites []SiteUsageRow) {
+	<tbody id="usageRows" hx-get={ adminRowsPath(userID) } hx-trigger="every 5s" hx-swap="outerHTML">
+		if len(sites) == 0 {
+			<tr class="empty-row">
+				<td colspan="10">No sites.</td>
+			</tr>
+		}
+		for _, site := range sites {
+			@UsageRow(site)
+		}
+	</tbody>
+}
+
+// UsageRow is one site in an admin's usage table: name, port, status and
+// numbers only (PLANNING.md §5).
+templ UsageRow(site SiteUsageRow) {
+	<tr id={ usageRowID(site.ID) }>
+		<td>{ site.Name }</td>
+		<td class="mono">{ site.Port }</td>
+		<td>
+			<span class={ siteStatusClass(site.Status) }>{ siteStatusText(site.Status) }</span>
+			@warnMark(site.Warnings.Status)
+			if site.StoppedByAdmin {
+				<span class="flag">stopped by an admin</span>
+			}
+		</td>
+		<td class="numeric">{ site.CPU }@warnMark(site.Warnings.CPU)</td>
+		<td class="numeric">{ site.Memory }@warnMark(site.Warnings.Memory)</td>
+		<td class="numeric">{ site.Net }</td>
+		<td class="numeric">{ site.DataSize }</td>
+		<td class="numeric">{ site.Uptime }</td>
+		<td class="numeric">{ site.Restarts }@warnMark(site.Warnings.Restarts)</td>
+		<td>
+			if site.Controls {
+				<div class="button-row">
+					@adminSiteButton(site, "start", "Start", "")
+					@adminSiteButton(site, "stop", "Stop", "Stop "+site.Name+"? It stays stopped until its owner or an admin starts it again.")
+					@adminSiteButton(site, "restart", "Restart", "")
+				</div>
+			}
+			if site.Message != "" {
+				if site.Problem {
+					<span class="field-error" role="alert">{ Sentence(site.Message) }</span>
+				} else {
+					<span class="field-ok" role="status">{ Sentence(site.Message) }</span>
+				}
+			}
+		</td>
+	</tr>
+}
+
+// warnMark is the ⚠ next to a number that looks like trouble.
+templ warnMark(reason string) {
+	if reason != "" {
+		<span class="warn-mark" title={ reason } aria-hidden="true">⚠</span><span class="visually-hidden">{ "Warning: " + reason }</span>
+	}
+}
+
+// adminSiteButton is an admin's Start / Stop / Restart of a user's site.
+templ adminSiteButton(site SiteUsageRow, action string, label string, confirm string) {
+	<button
+		class="button button-secondary"
+		type="button"
+		hx-post={ AdminSitePath(site.UserID, site.ID, action) }
+		hx-target={ "#" + usageRowID(site.ID) }
+		hx-swap="outerHTML"
+		if confirm != "" {
+			hx-confirm={ confirm }
+		}
+	>{ label }<span class="visually-hidden">{ " " + site.Name }</span></button>
+}
+

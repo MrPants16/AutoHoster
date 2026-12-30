@@ -91,6 +91,9 @@ type SiteListRow struct {
 	Commit         string
 	Uptime         string
 	Type           string
+	CPU            string
+	Memory         string
+	Net            string // "rx/tx" in Gbps
 }
 
 // SiteSummary counts the account's sites by state.
@@ -211,6 +214,7 @@ type SitePageView struct {
 	Notice      string
 	// Files is the Files panel; nil for sites with a repository.
 	Files *FilesView
+	Usage UsageView
 }
 
 // SiteEditView is the "Edit site" page.
@@ -328,11 +332,11 @@ type siteColumn struct {
 }
 
 // siteListColumns are the site list's columns (PLANNING.md §4.1). CPU,
-// memory and network come with the monitor (ROADMAP Step 13).
+// memory and network are the monitor's newest sample (ROADMAP Step 13).
 var siteListColumns []siteColumn = []siteColumn{
 	{Key: "name", Label: "Name"}, {Key: "status", Label: "Status"}, {Key: "port", Label: "Port"},
 	{Key: "type", Label: "Type"}, {Key: "lastUpdate", Label: "Last update"}, {Label: "Commit"},
-	{Label: "CPU"}, {Label: "Memory"}, {Label: "Net rx/tx (Gbps)"}, {Key: "uptime", Label: "Uptime"},
+	{Key: "cpu", Label: "CPU"}, {Key: "memory", Label: "Memory"}, {Label: "Net rx/tx (Gbps)"}, {Key: "uptime", Label: "Uptime"},
 }
 
 // pageURL is a fragment's address for one page.

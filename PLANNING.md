@@ -93,7 +93,9 @@ static files and embedded into the Go binary with `go:embed`.
 - The web-facing server **never** touches the Docker socket. Every button in the UI
   only inserts a job; the executor performs it.
 - The executor also samples status and resource metrics and writes them to MySQL; the
-  server only reads them.
+  server only reads them. The same goes for a container's live log: the executor
+  follows it only while its owner has the site page open and writes the lines to MySQL,
+  where they are deleted a few minutes after the page is closed.
 - Later the executor becomes a remote **agent** for multi-host support by swapping the
   transport.
 
@@ -699,8 +701,9 @@ Files, logs and settings of a user's sites are private and never shown here.
 ```
 
 - **Usage** comes from the same metrics sampler as the owner's view (§2), but only these
-  numbers are passed to the page. Rows that look like trouble (CPU or memory near the
-  limit, many restarts, down) are marked ⚠.
+  numbers are passed to the page. Rows that look like trouble are marked ⚠: down, CPU or
+  memory at 90 % of the container's limit or more, 3 or more restarts. Numbers older
+  than 2 minutes show as "—".
 - **Start / Stop / Restart** queue the same jobs the owner's buttons do. Stop asks for
   confirmation. The owner sees it in their activity feed, e.g. "Admin stopped this site
   (2026-12-19 14:02 UTC)". A site stopped by an admin stays stopped until the owner or
@@ -919,7 +922,9 @@ generates typed Go code from them into `backend/internal/db/store/`.
 | `deployments` | One build/deploy: commit, trigger, status, image tag, error, times | Deleted with the site |
 | `jobs` | Queue between `serve` and `executor`: action, status, lock, attempts, error | Claimed with `FOR UPDATE SKIP LOCKED` (below) |
 | `deploy_logs` | Build log lines per deployment | Deleted with the deployment |
-| `site_metrics` | CPU, memory, network (Gbps), health check time, every 15 s | Kept 7 days |
+| `site_metrics` | CPU, memory, network (Gbps), health check time, every 15 s (the newest numbers are also on the `sites` row) | Kept 7 days (`AUTOHOSTER_METRICS_RETENTION_DAYS`) |
+| `log_watches` | Sites whose live container log is open: site, watched until | Set and refreshed by `serve` while the stream runs; the executor follows only these containers |
+| `container_logs` | The followed containers' output lines: stream, text (cleaned, ≤ 2 000 bytes), time | Deleted 5 min after nobody watches, after 1 h at the latest; ≤ 5 000 per site |
 | `audit_log` | Who did what, when, from which IP | Append-only: runtime account can only `SELECT` and `INSERT`. No foreign keys, so entries outlive users and sites |
 
 All timestamps are UTC (each connection sets `time_zone = '+00:00'`). Connections use
@@ -1245,8 +1250,9 @@ The detailed build order for these phases, with a "Done when" check per step, is
 - [ ] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
 - [ ] Admin tools on user profile: per-site usage + Start / Stop / Restart, Block new
       sites; delete account → sites stopped and moved to **Archived sites** (files kept),
-      transfer archived sites to another account (§4.5)
-- [ ] Persistent data folder per site on the server, mounted at `/data`, size shown (§3.1)
+      transfer archived sites to another account (§4.5) — usage, Start / Stop / Restart
+      and Block new sites done (Step 13); deletion and the archive come in Step 14
+- [x] Persistent data folder per site on the server, mounted at `/data`, size shown (§3.1)
 - [ ] `autohoster backup` + systemd timer: encrypted MySQL dump and persistent data to
       a NAS share (§3.2)
 - [x] Settings page (admins): port range stored in MySQL
@@ -1262,10 +1268,10 @@ The detailed build order for these phases, with a "Done when" check per step, is
 - [x] Site list page (status, port, last update, commit) with 5 s refresh
 - [x] Site detail page with Check for update / Start / Stop / Restart
 - [x] Manual deploy: fetch → `docker build` → stop old / start new
-- [ ] Status monitor (container state + HTTP health check) and metrics sampling
+- [x] Status monitor (container state + HTTP health check) and metrics sampling
       (CPU, memory, network in Gbps, data size), needed for the admin usage view
-- [ ] Deployment history + live log view (SSE) — history and live build log done
-      (Step 11); the container's live log comes with the monitor (Step 13)
+- [x] Deployment history + live log view (SSE): build logs (Step 11), the container's
+      live log, followed only while its page is open (Step 13)
 
 ### Phase 2 — Automatic Deploys & Metrics
 - [ ] Webhook listener (separate port) with HMAC verification (GitHub first)

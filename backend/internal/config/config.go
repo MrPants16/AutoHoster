@@ -129,6 +129,10 @@ type Executor struct {
 	BuildTimeout  time.Duration
 	HealthTimeout time.Duration
 	GitCAFile     string // extra CA bundle for a self-hosted git server
+	// MonitorInterval is how often every site's status and usage are read.
+	MonitorInterval time.Duration
+	// MetricsRetention is how long usage samples are kept.
+	MetricsRetention time.Duration
 }
 
 // bytesPerMB converts the *_MB settings.
@@ -333,6 +337,13 @@ func (c *Config) parse() []Problem {
 	seconds, err = parseIntRange(c.values[KeyHealthTimeoutSec], 5, 600)
 	add(KeyHealthTimeoutSec, err)
 	c.Executor.HealthTimeout = time.Duration(seconds) * time.Second
+	seconds, err = parseIntRange(c.values[KeyMonitorIntervalSec], 5, 60)
+	add(KeyMonitorIntervalSec, err)
+	c.Executor.MonitorInterval = time.Duration(seconds) * time.Second
+	var days int
+	days, err = parseIntRange(c.values[KeyMetricsRetentionDays], 1, 90)
+	add(KeyMetricsRetentionDays, err)
+	c.Executor.MetricsRetention = time.Duration(days) * 24 * time.Hour
 	c.Executor.GitCAFile, err = parsePath(c.values[KeyGitCAFile])
 	add(KeyGitCAFile, err)
 

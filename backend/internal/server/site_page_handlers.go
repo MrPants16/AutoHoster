@@ -73,6 +73,11 @@ func (s *Server) handleSitePage(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusInternalServerError, err)
 		return
 	}
+	view.Usage, err = s.usageView(r.Context(), site, "1h")
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err)
+		return
+	}
 	if !site.RepoUrl.Valid {
 		var files components.FilesView = s.filesView(r.Context(), site, 1)
 		view.Files = &files
@@ -292,8 +297,8 @@ func (s *Server) runSiteAction(w http.ResponseWriter, r *http.Request, identity 
 		case store.JobsActionRebuild:
 			txErr = queueDeployment(ctx, queries, site.ID, identity.UserID, store.JobsActionRebuild, store.DeploymentsTriggerTypeRebuild, now)
 		default:
-			if action == store.JobsActionStart {
-				txErr = queries.ClearStoppedByAdmin(ctx, store.ClearStoppedByAdminParams{Now: now, ID: site.ID, OwnerID: &identity.UserID})
+			if action == store.JobsActionStart || action == store.JobsActionRestart {
+				txErr = queries.SetStoppedByAdmin(ctx, store.SetStoppedByAdminParams{StoppedByAdmin: false, Now: now, ID: site.ID, OwnerID: &identity.UserID})
 				if txErr != nil {
 					return txErr
 				}
@@ -552,6 +557,12 @@ func (s *Server) handleDeployLogStream(w http.ResponseWriter, r *http.Request) {
 // writeEvent sends one server-sent event with a rendered component as its
 // data (HTML, one line per data: field). False when the client is gone.
 func (s *Server) writeEvent(ctx context.Context, w http.ResponseWriter, controller *http.ResponseController, event string, component templ.Component) bool {
+	return s.writeEventWithID(ctx, w, controller, event, "", component)
+}
+
+// writeEventWithID is writeEvent with an event id ("" for none), which the
+// browser sends back as Last-Event-ID when it reconnects.
+func (s *Server) writeEventWithID(ctx context.Context, w http.ResponseWriter, controller *http.ResponseController, event string, id string, component templ.Component) bool {
 	var buffer bytes.Buffer
 	var err error = component.Render(ctx, &buffer)
 	if err != nil {
@@ -559,6 +570,9 @@ func (s *Server) writeEvent(ctx context.Context, w http.ResponseWriter, controll
 	}
 	var message strings.Builder
 	message.WriteString("event: " + event + "\n")
+	if id != "" {
+		message.WriteString("id: " + id + "\n")
+	}
 	for _, line := range strings.Split(buffer.String(), "\n") {
 		message.WriteString("data: " + strings.TrimRight(line, "\r") + "\n")
 	}

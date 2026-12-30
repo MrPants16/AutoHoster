@@ -1,5 +1,5 @@
 // AutoHoster: helpers for the Files panel's upload form (PLANNING.md
-// §4.2.1). Loaded from /static like htmx (the CSP allows no inline script).
+// §4.2.1), polling and the live container log. Loaded from /static like htmx (the CSP allows no inline script).
 // The server checks everything again; these checks only spare the user an
 // upload that would be refused.
 (function () {
@@ -145,6 +145,49 @@
     }
     if (!event.detail.successful) {
       setNote(form, "The upload failed; nothing was changed. Check the connection and try again.");
+    }
+  });
+})();
+
+// Polling pauses while the tab is hidden (ROUTES.md §7): a polled request
+// (hx-trigger="every …") is skipped, the next one runs once it's visible.
+(function () {
+  "use strict";
+
+  document.addEventListener("htmx:beforeRequest", function (event) {
+    var element = event.detail.elt;
+    var trigger = element && element.getAttribute ? element.getAttribute("hx-trigger") || "" : "";
+    if (document.hidden && trigger.indexOf("every ") === 0) {
+      event.preventDefault();
+    }
+  });
+})();
+
+// The live container log keeps its newest lines only, and follows new
+// lines while it's scrolled to the bottom.
+(function () {
+  "use strict";
+
+  var MAX_LINES = 2000;
+
+  document.addEventListener("htmx:sseBeforeMessage", function (event) {
+    var log = event.target;
+    if (!log || log.id !== "liveLog") {
+      return;
+    }
+    log.dataset.atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 24 ? "yes" : "no";
+  });
+
+  document.addEventListener("htmx:sseMessage", function (event) {
+    var log = event.target;
+    if (!log || log.id !== "liveLog") {
+      return;
+    }
+    while (log.childElementCount > MAX_LINES) {
+      log.removeChild(log.firstElementChild);
+    }
+    if (log.dataset.atBottom !== "no") {
+      log.scrollTop = log.scrollHeight;
     }
   });
 })();

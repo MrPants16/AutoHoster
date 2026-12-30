@@ -419,7 +419,11 @@ func TestSiteRoutesAre404ForOtherAccounts(t *testing.T) {
 		reauth(t, tab, "/account")
 	}
 
-	var siteRoutes []dashboard.Route = env.routesMatching(func(pattern string) bool { return strings.Contains(pattern, "{siteID}") })
+	// The owner's site routes (admin routes are walked in
+	// TestNonAdminsGet404OnEveryAdminRoute and TestUsageForOwnersAndAdmins).
+	var siteRoutes []dashboard.Route = env.routesMatching(func(pattern string) bool {
+		return strings.Contains(pattern, "{siteID}") && !strings.HasPrefix(pattern, "/admin")
+	})
 	t.Logf("%d site routes", len(siteRoutes))
 	for _, route := range siteRoutes {
 		for name, tab := range map[string]*browser{"admin": adminTab, "other user": bobTab} {

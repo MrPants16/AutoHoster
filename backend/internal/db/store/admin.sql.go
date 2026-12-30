@@ -99,6 +99,60 @@ func (q *Queries) GetInviteByID(ctx context.Context, id uint64) (GetInviteByIDRo
 	return i, err
 }
 
+const getSiteUsageForOwner = `-- name: GetSiteUsageForOwner :one
+SELECT id, name, host_port, status, data_size_bytes, started_at, restart_count, stopped_by_admin,
+       cpu_percent, cpu_limit_percent, mem_bytes, mem_limit, net_rx_gbps, net_tx_gbps, metrics_at
+FROM sites
+WHERE id = ? AND owner_id = ? AND archived_at IS NULL
+`
+
+type GetSiteUsageForOwnerParams struct {
+	ID      uint64
+	OwnerID *uint64
+}
+
+type GetSiteUsageForOwnerRow struct {
+	ID              uint64
+	Name            string
+	HostPort        *uint16
+	Status          SitesStatus
+	DataSizeBytes   *uint64
+	StartedAt       sql.NullTime
+	RestartCount    uint32
+	StoppedByAdmin  bool
+	CpuPercent      sql.NullFloat64
+	CpuLimitPercent sql.NullFloat64
+	MemBytes        *uint64
+	MemLimit        *uint64
+	NetRxGbps       sql.NullFloat64
+	NetTxGbps       sql.NullFloat64
+	MetricsAt       sql.NullTime
+}
+
+// One row of the usage table (after an admin's Start / Stop / Restart).
+func (q *Queries) GetSiteUsageForOwner(ctx context.Context, arg GetSiteUsageForOwnerParams) (GetSiteUsageForOwnerRow, error) {
+	row := q.db.QueryRowContext(ctx, getSiteUsageForOwner, arg.ID, arg.OwnerID)
+	var i GetSiteUsageForOwnerRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.HostPort,
+		&i.Status,
+		&i.DataSizeBytes,
+		&i.StartedAt,
+		&i.RestartCount,
+		&i.StoppedByAdmin,
+		&i.CpuPercent,
+		&i.CpuLimitPercent,
+		&i.MemBytes,
+		&i.MemLimit,
+		&i.NetRxGbps,
+		&i.NetTxGbps,
+		&i.MetricsAt,
+	)
+	return i, err
+}
+
 const listAccounts = `-- name: ListAccounts :many
 SELECT u.id, u.username, u.status, u.max_sites, u.site_creation_blocked, u.created_at, u.last_login_at,
        EXISTS (SELECT 1 FROM admins a WHERE a.user_id = u.id) AS is_admin,
@@ -222,21 +276,29 @@ func (q *Queries) ListInvites(ctx context.Context, limit int32) ([]ListInvitesRo
 }
 
 const listSiteUsageForOwner = `-- name: ListSiteUsageForOwner :many
-SELECT id, name, host_port, status, data_size_bytes, started_at, restart_count, stopped_by_admin
+SELECT id, name, host_port, status, data_size_bytes, started_at, restart_count, stopped_by_admin,
+       cpu_percent, cpu_limit_percent, mem_bytes, mem_limit, net_rx_gbps, net_tx_gbps, metrics_at
 FROM sites
 WHERE owner_id = ? AND archived_at IS NULL
 ORDER BY name
 `
 
 type ListSiteUsageForOwnerRow struct {
-	ID             uint64
-	Name           string
-	HostPort       *uint16
-	Status         SitesStatus
-	DataSizeBytes  *uint64
-	StartedAt      sql.NullTime
-	RestartCount   uint32
-	StoppedByAdmin bool
+	ID              uint64
+	Name            string
+	HostPort        *uint16
+	Status          SitesStatus
+	DataSizeBytes   *uint64
+	StartedAt       sql.NullTime
+	RestartCount    uint32
+	StoppedByAdmin  bool
+	CpuPercent      sql.NullFloat64
+	CpuLimitPercent sql.NullFloat64
+	MemBytes        *uint64
+	MemLimit        *uint64
+	NetRxGbps       sql.NullFloat64
+	NetTxGbps       sql.NullFloat64
+	MetricsAt       sql.NullTime
 }
 
 // What an admin may see of another account's sites: name, port, status and
@@ -260,6 +322,13 @@ func (q *Queries) ListSiteUsageForOwner(ctx context.Context, ownerID *uint64) ([
 			&i.StartedAt,
 			&i.RestartCount,
 			&i.StoppedByAdmin,
+			&i.CpuPercent,
+			&i.CpuLimitPercent,
+			&i.MemBytes,
+			&i.MemLimit,
+			&i.NetRxGbps,
+			&i.NetTxGbps,
+			&i.MetricsAt,
 		); err != nil {
 			return nil, err
 		}
@@ -272,6 +341,37 @@ func (q *Queries) ListSiteUsageForOwner(ctx context.Context, ownerID *uint64) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockSiteForAdminControl = `-- name: LockSiteForAdminControl :one
+SELECT s.id, s.name, u.username
+FROM sites s
+JOIN users u ON u.id = s.owner_id
+WHERE s.id = ? AND s.owner_id = ? AND s.archived_at IS NULL
+  AND u.status <> 'setup'
+  AND NOT EXISTS (SELECT 1 FROM admins a WHERE a.user_id = s.owner_id)
+FOR UPDATE
+`
+
+type LockSiteForAdminControlParams struct {
+	ID      uint64
+	OwnerID *uint64
+}
+
+type LockSiteForAdminControlRow struct {
+	ID       uint64
+	Name     string
+	Username string
+}
+
+// loadSiteForAdminControl (PLANNING.md §5): a site of a user (never of an
+// admin, who are managed in MySQL) that an admin may start, stop or
+// restart. Only the name is read, for the audit log.
+func (q *Queries) LockSiteForAdminControl(ctx context.Context, arg LockSiteForAdminControlParams) (LockSiteForAdminControlRow, error) {
+	row := q.db.QueryRowContext(ctx, lockSiteForAdminControl, arg.ID, arg.OwnerID)
+	var i LockSiteForAdminControlRow
+	err := row.Scan(&i.ID, &i.Name, &i.Username)
+	return i, err
 }
 
 const revokeInvite = `-- name: RevokeInvite :execrows

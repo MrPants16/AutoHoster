@@ -98,9 +98,9 @@ templ siteRows(view SiteListView) {
 			<td>{ row.Type }</td>
 			<td>{ row.LastUpdate }</td>
 			<td class="mono">{ row.Commit }</td>
-			<td class="muted">—</td>
-			<td class="muted">—</td>
-			<td class="muted">—</td>
+			<td class="numeric">{ row.CPU }</td>
+			<td class="numeric">{ row.Memory }</td>
+			<td class="numeric">{ row.Net }</td>
 			<td>{ row.Uptime }</td>
 		</tr>
 	}

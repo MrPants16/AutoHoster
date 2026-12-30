@@ -603,6 +603,95 @@ code,
   white-space: nowrap;
 }
 
+/* Usage tiles and sparklines (site page) */
+.usage-tiles {
+  display: grid;
+  grid-template-columns: var(--tileColumns);
+  gap: var(--tileGap);
+}
+
+.usage-tile {
+  padding: var(--tilePadding);
+  border: var(--borderDefault);
+  border-radius: var(--radiusMedium);
+  background: var(--colorSurface);
+}
+
+.usage-label {
+  color: var(--colorTextMuted);
+  font-size: var(--fontSizeSmall);
+}
+
+.usage-value {
+  font-size: var(--fontSizeTileValue);
+  font-weight: var(--fontWeightBold);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-of {
+  color: var(--colorTextMuted);
+  font-size: var(--fontSizeSmall);
+}
+
+.sparkline {
+  display: block;
+  width: 100%;
+  height: var(--sparklineHeight);
+  margin-top: var(--spaceS);
+}
+
+.sparkline polyline {
+  fill: var(--sparklineFill);
+  stroke-width: var(--sparklineStroke);
+}
+
+.spark-cpu {
+  stroke: var(--colorChartCpu);
+}
+
+.spark-memory {
+  stroke: var(--colorChartMemory);
+}
+
+.spark-rx {
+  stroke: var(--colorChartRx);
+}
+
+.spark-tx {
+  stroke: var(--colorChartTx);
+}
+
+.key-rx {
+  color: var(--colorChartRx);
+}
+
+.key-tx {
+  color: var(--colorChartTx);
+}
+
+.range-button[aria-pressed="true"] {
+  border: var(--borderStrong);
+  background: var(--colorButtonSecondaryBgHover);
+  font-weight: var(--fontWeightBold);
+}
+
+/* ⚠ next to a number that looks like trouble (admin usage table) */
+.warn-mark {
+  margin-left: var(--spaceS);
+  color: var(--colorWarnMark);
+  font-weight: var(--fontWeightBold);
+}
+
+.numeric {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Live container log */
+.log-live {
+  height: var(--liveLogHeight);
+}
+
 /* Files panel (sites without a repository) */
 .banner-warning {
   margin-top: var(--spaceM);

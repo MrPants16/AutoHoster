@@ -347,20 +347,41 @@ all, the old files stay in a hidden `.autohoster-old-…` folder in the site fol
 through the browser. ✔ (`TestFilesPanel`, `internal/sitefs` upload tests, checked in
 Chromium)
 
-### Step 13 — Monitoring & admin usage
+### Step 13 — Monitoring & admin usage ✔
 **Goal:** status and usage numbers for owners and admins. (§4.5)
 
-- [ ] Status monitor: container state + HTTP health check → `sites.status`
-- [ ] Metrics sampler every 15 s: CPU, memory, network (Gbps), data size, restarts;
-      retention cleanup (7 days)
-- [ ] Usage tiles on the site page
-- [ ] Admin profile: usage table (names, ports, status, numbers only) with ⚠ markers
-- [ ] Admin Start / Stop / Restart of other users' sites, `stopped_by_admin`, owner
-      sees it in activity
-- [ ] Live container log on the site page (SSE, from Step 11): the executor reads the
-      container's output, `serve` relays it (it never talks to Docker itself)
+- [x] Status monitor (`internal/monitor`, runs in the executor): container state + one
+      HTTP health check per site → `sites.status`, uptime from the container's start
+      time, restarts from Docker's restart count; a site with a running job is left to
+      the pipeline, a stale "deploying" is fixed
+- [x] Metrics sampler every 15 s (`AUTOHOSTER_MONITOR_INTERVAL_SEC`): CPU, memory,
+      network (Gbps) between two readings, data folder size every 5 min, restarts;
+      newest numbers on the site row, samples in `site_metrics`; retention cleanup
+      hourly (`AUTOHOSTER_METRICS_RETENTION_DAYS`, default 7)
+- [x] Usage tiles on the site page with SVG sparklines (1 h / 24 h / 7 d), CPU, memory
+      and network in the site list (sortable by CPU and memory)
+- [x] Admin profile: usage table (names, ports, status, numbers only) with ⚠ markers
+      (down, CPU or memory ≥ 90 % of the limit, 3+ restarts), refreshed every 5 s
+- [x] Admin Start / Stop / Restart of other users' sites, `stopped_by_admin`, owner
+      sees it in activity (source "admin", never the admin's name or address)
+- [x] Live container log on the site page (SSE): the executor follows the container's
+      output, `serve` relays it from MySQL (it never talks to Docker itself)
+- [x] Polling pauses while the browser tab is hidden (`app.js`)
 
-**Done when:** usage updates live; admin routes return only the allowed fields (tested).
+Also decided here:
+- **The live log is followed only while the owner has the site page open** (a
+  `log_watches` row the stream refreshes). Lines are deleted 5 minutes after nobody
+  watches and after an hour at the latest, at most 5 000 per site and 100 per second
+  (more are counted as skipped). Nothing of a site's output is kept otherwise.
+- Numbers older than 2 minutes are not shown (the executor may be down).
+- CPU is shown like `docker stats`: 100 % = one core, next to the container's limit.
+- Start and Restart (owner or admin) clear `stopped_by_admin`; only an admin's Stop sets
+  it. Admin accounts' sites can't be controlled from a profile (`404`).
+
+**Done when:** usage updates live; admin routes return only the allowed fields
+(tested). ✔ (`TestUsageForOwnersAndAdmins`, `TestContainerLogStream`,
+`TestMonitorAndLiveLog` against real containers, `TestAdminUsageHasOnlyAllowedFields`,
+checked in Chromium)
 
 ### Step 14 — Account deletion & archive
 **Goal:** deleting an account never deletes files. (§4.5)

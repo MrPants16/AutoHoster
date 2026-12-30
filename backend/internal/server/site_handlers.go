@@ -79,9 +79,8 @@ func (s *Server) inTx(ctx context.Context, work func(queries *store.Queries) err
 
 // ── site list ──────────────────────────────────────────────────────────────
 
-// siteSorts are the site list's sort keys (ROUTES.md §2; cpu and memory
-// come with the monitor, ROADMAP Step 13).
-var siteSorts []string = []string{"name", "status", "port", "type", "lastUpdate", "uptime"}
+// siteSorts are the site list's sort keys (ROUTES.md §2).
+var siteSorts []string = []string{"name", "status", "port", "type", "lastUpdate", "cpu", "memory", "uptime"}
 
 // statusOrder sorts the status column: the ones that need a look first.
 var statusOrder map[string]int = map[string]int{"down": 0, "deploying": 1, "up": 2, "stopped": 3, "unknown": 4}
@@ -192,6 +191,10 @@ func sortSites(rows []store.ListOwnSitesRow, key string, desc bool) {
 			order = a.LastDeployedAt.Time.Compare(b.LastDeployedAt.Time)
 		case "uptime":
 			order = cmp.Compare(uptimeKey(a), uptimeKey(b))
+		case "cpu":
+			order = cmp.Compare(usageKey(a.CpuPercent.Float64, a.CpuPercent.Valid), usageKey(b.CpuPercent.Float64, b.CpuPercent.Valid))
+		case "memory":
+			order = cmp.Compare(memoryKey(a.MemBytes), memoryKey(b.MemBytes))
 		}
 		if order == 0 {
 			order = cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
@@ -201,6 +204,22 @@ func sortSites(rows []store.ListOwnSitesRow, key string, desc bool) {
 		}
 		return order
 	})
+}
+
+// usageKey sorts a nullable number: sites without one first.
+func usageKey(value float64, valid bool) float64 {
+	if !valid {
+		return -1
+	}
+	return value
+}
+
+// memoryKey sorts a nullable memory size.
+func memoryKey(value *uint64) float64 {
+	if value == nil {
+		return -1
+	}
+	return float64(*value)
 }
 
 // portOf is a nullable port, 0 when none.
@@ -248,6 +267,10 @@ func siteListRow(row store.ListOwnSitesRow, now time.Time) components.SiteListRo
 	if !since.IsZero() {
 		out.Uptime = formatUptime(now.Sub(since))
 	}
+	var numbers components.UsageNumbers = listUsage(row).numbers(now)
+	out.CPU = numbers.CPU
+	out.Memory = numbers.Memory
+	out.Net = netText(numbers)
 	return out
 }
 
