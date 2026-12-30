@@ -286,6 +286,23 @@ func (s *Server) runSiteAction(w http.ResponseWriter, r *http.Request, identity 
 	default:
 		message = string(action) + " queued"
 	}
+	// A site that was never built (new, or transferred from the archive,
+	// whose images were removed) has nothing to start: Start and Restart
+	// build it, and it starts when the build is done.
+	var build bool = false
+	if action == store.JobsActionStart || action == store.JobsActionRestart {
+		var built bool
+		var err error
+		built, err = s.hasBuild(ctx, site.ID)
+		if err != nil {
+			return 0, "", err
+		}
+		if !built {
+			build = true
+			detail["build"] = "first build"
+			message = "not built yet: build queued, the site starts when it's done"
+		}
+	}
 	var err error = s.inTx(ctx, func(queries *store.Queries) error {
 		var txErr error = lockForJob(ctx, queries, site.ID, identity.UserID)
 		if txErr != nil {
@@ -297,6 +314,18 @@ func (s *Server) runSiteAction(w http.ResponseWriter, r *http.Request, identity 
 		case store.JobsActionRebuild:
 			txErr = queueDeployment(ctx, queries, site.ID, identity.UserID, store.JobsActionRebuild, store.DeploymentsTriggerTypeRebuild, now)
 		default:
+			if build {
+				txErr = queries.SetStoppedByAdmin(ctx, store.SetStoppedByAdminParams{StoppedByAdmin: false, Now: now, ID: site.ID, OwnerID: &identity.UserID})
+				if txErr != nil {
+					return txErr
+				}
+				if site.RepoUrl.Valid {
+					txErr = queueDeployment(ctx, queries, site.ID, identity.UserID, store.JobsActionDeploy, store.DeploymentsTriggerTypeManual, now)
+				} else {
+					txErr = queueDeployment(ctx, queries, site.ID, identity.UserID, store.JobsActionRebuild, store.DeploymentsTriggerTypeRebuild, now)
+				}
+				break
+			}
 			if action == store.JobsActionStart || action == store.JobsActionRestart {
 				txErr = queries.SetStoppedByAdmin(ctx, store.SetStoppedByAdminParams{StoppedByAdmin: false, Now: now, ID: site.ID, OwnerID: &identity.UserID})
 				if txErr != nil {
@@ -316,6 +345,21 @@ func (s *Server) runSiteAction(w http.ResponseWriter, r *http.Request, identity 
 		return 0, "", err
 	}
 	return http.StatusAccepted, message, nil
+}
+
+// hasBuild reports whether the site has a healthy deployment whose image a
+// Start can run.
+func (s *Server) hasBuild(ctx context.Context, siteID uint64) (bool, error) {
+	var artifact sql.NullString
+	var err error
+	artifact, err = s.options.Queries.LatestHealthyArtifact(ctx, siteID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read deployments: %w", err)
+	}
+	return artifact.Valid, nil
 }
 
 // lockForJob locks the site row and refuses when a job is still open, so

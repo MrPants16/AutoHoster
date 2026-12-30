@@ -1,0 +1,75 @@
+package components
+
+import "strconv"
+
+// ArchivedSites is the admin Archived sites page: sites of deleted
+// accounts and sites their owner deleted. Only name, former owner, type
+// and date; no files, logs or settings.
+templ ArchivedSites(page Page, view ArchivedSitesView) {
+	@layout(page) {
+		<div class="page-header">
+			<h1 class="page-title">Archived sites</h1>
+		</div>
+		if view.Notice != "" {
+			<p class="notice" role="status">{ view.Notice }</p>
+		}
+		@formError(view.Problem)
+		<p class="muted">
+			Sites of deleted accounts and sites their owner deleted. Their containers are removed and their ports are free; their files, data folders and folder names are kept. Files are removed by hand on the server, never from here.
+		</p>
+		<div class="table-wrap section">
+			<table class="data-table">
+				<thead>
+					<tr>
+						<th scope="col">Name</th>
+						<th scope="col">Former owner</th>
+						<th scope="col">Type</th>
+						<th scope="col">Archived</th>
+						<th scope="col">Transfer to account</th>
+					</tr>
+				</thead>
+				<tbody>
+					if len(view.Sites) == 0 {
+						<tr class="empty-row">
+							<td colspan="5">No archived sites.</td>
+						</tr>
+					}
+					for _, site := range view.Sites {
+						<tr>
+							<td>{ site.Name }</td>
+							<td class="mono">
+								if site.FormerOwner != "" {
+									{ site.FormerOwner }
+								} else {
+									—
+								}
+							</td>
+							<td>{ site.Type }</td>
+							<td>{ FormatTime(site.ArchivedAt) }</td>
+							<td>
+								<form class="inline-form" method="post" action={ templ.SafeURL(transferPath(site.ID)) }>
+									@csrfField(page)
+									<label class="field-inline">
+										<span class="visually-hidden">Username for { site.Name }</span>
+										<input class="field-input" type="text" name="targetUsername" value={ transferValue(view, site.ID) } maxlength="64" required autocomplete="off" placeholder="username"/>
+									</label>
+									<button class="button button-secondary" type="submit">Transfer</button>
+								</form>
+							</td>
+						</tr>
+					}
+				</tbody>
+			</table>
+		</div>
+		<p class="muted">The site counts against the account's site limit, gets a free port and starts stopped. Its new owner gets its files and data folder; its build history and logs are deleted.</p>
+		<nav class="pagination" aria-label="Pages">
+			if view.Page > 1 {
+				<a href={ templ.SafeURL(archivedPageURL(view.Page-1)) }>← Newer</a>
+			}
+			<span class="muted">Page { strconv.Itoa(view.Page) }</span>
+			if view.HasMore {
+				<a href={ templ.SafeURL(archivedPageURL(view.Page+1)) }>Older →</a>
+			}
+		</nav>
+	}
+}

@@ -383,16 +383,36 @@ Also decided here:
 `TestMonitorAndLiveLog` against real containers, `TestAdminUsageHasOnlyAllowedFields`,
 checked in Chromium)
 
-### Step 14 — Account deletion & archive
+### Step 14 — Account deletion & archive ✔
 **Goal:** deleting an account never deletes files. (§4.5)
 
-- [ ] Delete account: stop sites, archive them (`owner_id = NULL`, port released,
-      folder name reserved), remove the user
-- [ ] Archived sites page (sites of deleted accounts and sites their owner deleted)
-- [ ] Transfer an archived site to another account (limit check, new port, starts stopped)
+- [x] Delete account (admin + re-authentication + typed username): in one transaction
+      its sites are archived (`owner_id = NULL`, port released, folder name reserved,
+      a `remove` job each for container, network and images), then the user is removed
+      (sessions end with it). Admin accounts can't be deleted (`404`)
+- [x] Archived sites page `/admin/archived` (sites of deleted accounts and sites their
+      owner deleted): name, former owner, type, archive date only
+- [x] Transfer an archived site to another account: the rules of creating a site
+      (active, not blocked, under the limit; admins have no limit), no name clash, a free
+      port, starts stopped. Refused while its `remove` job hasn't run
+- [x] Start / Restart of a site that was never built (new, or transferred) queues its
+      build instead (deploy for sites with a repository, rebuild for the others)
+
+Also decided here:
+- **A transfer wipes the former owner's history:** deployments with their build logs,
+  jobs, usage samples and container log lines are deleted, so the new owner can't read
+  them; the old activity stays under the former owner and isn't shown. The site's
+  **files and data folder go with it** (the admin page says so).
+- The new owner sees `site_receive` from "admin" in the site's activity, never the
+  former owner's name; the admin's own log has `site_transfer` (from, to, port) and
+  `account_delete` (username, number of sites).
+- The deleted account's own audit entries stay (the log is append-only); a retention
+  for the audit log is still open (§11).
 
 **Done when:** deleting a user keeps every site folder and data folder untouched
-(tested) and an archived site can be transferred and started by its new owner.
+(tested) and an archived site can be transferred and started by its new owner. ✔
+(`TestDeleteAccountArchivesAndTransfer`, `TestArchiveKeepsFilesAndTransferredSiteStarts`
+against real containers)
 
 ### Step 15 — Server hardening & backups
 **Goal:** the real server is locked down and backed up. (§9.1, §9.10, §3.2)

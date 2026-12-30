@@ -40,6 +40,12 @@ func TestAdminUsageHasOnlyAllowedFields(t *testing.T) {
 	check(accounts.SiteUsage{}, allowed)
 	check(components.SiteUsageRow{}, rowAllowed)
 	check(store.LockSiteForAdminControlRow{}, []string{"ID", "Name", "Username"})
+	// The Archived sites page: name, former owner, type and date only.
+	var archived []string = []string{"ID", "Name", "ArchivedOwner", "FormerOwner", "SiteType", "Type", "ArchivedAt"}
+	check(store.ListArchivedSitesRow{}, archived)
+	check(store.LockArchivedSiteRow{}, archived)
+	check(accounts.ArchivedSite{}, archived)
+	check(components.ArchivedSiteRow{}, archived)
 }
 
 func pointer[T any](value T) *T {

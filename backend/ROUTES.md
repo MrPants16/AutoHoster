@@ -378,9 +378,9 @@ folder and the folder name are **kept**. → `303` to `/?deleted=1`. `422` wrong
 |---|---|---|
 | `POST /sites/{siteId}/check` | sites **with** repo | `git ls-remote` (in `serve`); new commit → deploy queued, else fragment "Already up to date (`abc1234`)" (`200`) |
 | `POST /sites/{siteId}/rebuild` | sites **without** repo | Build from current folder contents, then restart |
-| `POST /sites/{siteId}/start` | all | Start container (clears `stopped_by_admin`) |
+| `POST /sites/{siteId}/start` | all | Start container (clears `stopped_by_admin`). A site that was never built (no healthy deployment: new, or transferred from the archive) is built first: deploy (with repo) or rebuild (without), message "Not built yet: build queued…" |
 | `POST /sites/{siteId}/stop` | all | Stop container |
-| `POST /sites/{siteId}/restart` | all | Restart without rebuilding |
+| `POST /sites/{siteId}/restart` | all | Restart without rebuilding (never built: as Start) |
 
 No body. `400` if the action doesn't apply, `409` if a job for this site is already
 waiting or running (one at a time), `429` rate limit (60/min per account).
@@ -557,7 +557,7 @@ additionally see account-level events (§4.5), never file paths of others' sites
 | `POST /admin/accounts/{userId}/reset` | admin + reauth | `confirm=yes` | `200` profile with a one-time **reset link** (shown once, valid 24 h); password and 2FA cleared, user logged out everywhere; `422` without `confirm` |
 | `POST /admin/accounts/{userId}/disable` | admin + reauth | `confirm=yes` | `303` → profile `?done=disabled`; all the user's sessions and half-finished logins ended; sites keep running; `422` without `confirm` |
 | `POST /admin/accounts/{userId}/enable` | admin | — | `303` → profile `?done=enabled`; lockout cleared |
-| `POST /admin/accounts/{userId}/delete` *(Step 14)* | admin + reauth | `confirmUsername` (must match) | Account deleted, all its sites stopped and **archived** (files kept) → redirect to `/admin/accounts` |
+| `POST /admin/accounts/{userId}/delete` | admin + reauth | `confirmUsername` (must match, spaces around it ignored) | `303` → `/admin/accounts?done=deleted`: in one transaction all its sites are **archived** (no owner, port released, a `remove` job each; folder, data folder and folder name kept) and the account is removed (its sessions end). `422` profile with "The username doesn't match" |
 
 All account actions on an **admin** account → `404` (admins are managed in MySQL), as
 are unknown ids, unfinished sign-ups and malformed ids (`0`, `01`, `abc`).
@@ -565,7 +565,8 @@ Every admin action is written to the audit log as the **admin's** entry (their I
 with the account's username in the details, so the account never sees an admin's IP:
 `invite_create`, `invite_revoke`, `account_limit`, `account_block`, `account_unblock`,
 `account_disable`, `account_enable`, `reset_link_create`, `admin_site_start`,
-`admin_site_stop`, `admin_site_restart`.
+`admin_site_stop`, `admin_site_restart`, `account_delete` (with the number of archived
+sites), `site_transfer` (site, former owner, account, port).
 
 ### Other users' sites — usage & control only
 
@@ -590,8 +591,11 @@ with the account's username in the details, so the account never sees an admin's
 
 | Route | Access | Input | Returns |
 |---|---|---|---|
-| `GET /admin/archived` | admin | `page` | Page: name, former owner, type, archived date |
-| `POST /admin/archived/{siteId}/transfer` | admin + reauth | `targetUsername` | Site given to that account, new free port, status `stopped` → updated list. `409` target's limit full or blocked, `422` unknown user |
+| `GET /admin/archived` | admin | `page`, `done` (notice) | Page (50 per page, newest first): name, former owner, type, archived date, a transfer field per row. Nothing else about the sites |
+| `POST /admin/archived/{siteId}/transfer` | admin + reauth | `targetUsername` | `303` → `/admin/archived?done=transferred`: the site belongs to that account, gets a free port, status `stopped`, never deployed (the former owner's deployments, build logs, jobs, usage samples and container log are deleted); files and data folder go with it. `422` empty or unknown username · `409` the account is disabled, blocked or at its limit (admins have no limit), already has a site of that name, no free port, or the site's `remove` job hasn't run yet · `404` unknown or not archived |
+
+The new owner's site activity gets `site_receive` with source `admin`. Start (or
+Restart) on a site that was never built queues its build first (§3).
 
 ### Settings
 

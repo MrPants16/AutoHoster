@@ -275,6 +275,8 @@ func (s *Server) dashboardRoutes() http.Handler {
 			admin.Get("/settings", s.handleSettings)
 			admin.With(s.requireReauth("/admin/settings")).Post("/settings/port-range", s.handleSetPortRange)
 			admin.With(s.requireReauth("/admin/settings")).Post("/settings/port-range/reassign", s.handleReassignPorts)
+			admin.Get("/archived", s.handleArchivedSites)
+			admin.With(s.requireReauthFor(archivedPathOf)).Post("/archived/{siteID}/transfer", s.handleTransferSite)
 			admin.Route("/accounts/{userID}", func(profile chi.Router) {
 				var reauth func(http.Handler) http.Handler = s.requireReauthFor(profilePathOf)
 				profile.Get("/", s.handleAdminProfile)
@@ -283,6 +285,7 @@ func (s *Server) dashboardRoutes() http.Handler {
 				profile.With(reauth).Post("/reset", s.handleAdminReset)
 				profile.With(reauth).Post("/disable", s.handleDisableAccount)
 				profile.Post("/enable", s.handleEnableAccount)
+				profile.With(reauth).Post("/delete", s.handleDeleteAccount)
 				profile.Get("/sites/rows", s.handleAdminUsageRows)
 				profile.Post("/sites/{siteID}/start", s.handleAdminSiteAction(store.JobsActionStart))
 				profile.Post("/sites/{siteID}/stop", s.handleAdminSiteAction(store.JobsActionStop))

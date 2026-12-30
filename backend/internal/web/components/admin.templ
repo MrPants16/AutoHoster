@@ -265,6 +265,19 @@ templ AdminProfile(page Page, view AdminProfileView) {
 							<button class="button button-danger" type="submit">Disable account</button>
 						</form>
 					}
+					<form class="form section" method="post" action={ templ.SafeURL(accountPath(view.Account.ID) + "/delete") }>
+						@csrfField(page)
+						<h3 class="field-label">Delete account</h3>
+						<p class="field-hint">
+							The account is removed and logged out. All its sites ({ strconv.FormatInt(view.Account.SiteCount, 10) }) are stopped and moved to <a href="/admin/archived">Archived sites</a>. No files or data are deleted. This can't be undone.
+						</p>
+						<label class="field">
+							<span class="field-label">Type the username to confirm</span>
+							<input class="field-input" type="text" name="confirmUsername" maxlength="64" required autocomplete="off"/>
+						</label>
+						@formError(view.DeleteError)
+						<button class="button button-danger" type="submit">Delete account</button>
+					</form>
 				</section>
 			}
 		</div>

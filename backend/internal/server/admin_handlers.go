@@ -28,6 +28,7 @@ var accountFilters []components.Filter = []components.Filter{
 // accountsNotices are the success messages of the Accounts page (?done=…).
 var accountsNotices map[string]string = map[string]string{
 	"revoked": "The invite link was revoked.",
+	"deleted": "The account was deleted. Its sites were stopped and moved to Archived sites; no files or data were deleted.",
 }
 
 // profileNotices are the success messages of a profile (?done=…).

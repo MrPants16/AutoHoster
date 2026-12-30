@@ -746,7 +746,10 @@ Archived sites
   reserved** (its files still exist on the NAS).
 - **Transfer to account…** gives the site to an existing account (it counts against
   that account's site limit, gets a free port and starts **stopped**). The new owner
-  then has normal access to it.
+  then has normal access to it, its files and data folder included. The former owner's
+  deployments, build logs, usage samples and container log are deleted on transfer, and
+  their activity entries stay theirs, so the new owner can't read them. Start builds the
+  site first (its images were removed when it was archived).
 - There is no "delete files" button: removing an archived site's files is done by hand
   on the NAS / server.
 
@@ -1248,10 +1251,10 @@ The detailed build order for these phases, with a "Done when" check per step, is
 - [x] MySQL accounts: separate migrate and runtime accounts, per-table grants
       (`admins` read-only, `audit_log` append-only), admins undeletable via foreign key
 - [ ] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
-- [ ] Admin tools on user profile: per-site usage + Start / Stop / Restart, Block new
+- [x] Admin tools on user profile: per-site usage + Start / Stop / Restart, Block new
       sites; delete account → sites stopped and moved to **Archived sites** (files kept),
       transfer archived sites to another account (§4.5) — usage, Start / Stop / Restart
-      and Block new sites done (Step 13); deletion and the archive come in Step 14
+      and Block new sites (Step 13), deletion, archive and transfer (Step 14)
 - [x] Persistent data folder per site on the server, mounted at `/data`, size shown (§3.1)
 - [ ] `autohoster backup` + systemd timer: encrypted MySQL dump and persistent data to
       a NAS share (§3.2)
@@ -1315,6 +1318,10 @@ The detailed build order for these phases, with a "Done when" check per step, is
   as a deleted account's site: no owner, port released, container, network and images
   removed, site folder, data folder and folder name kept. Still open: whether owners
   should instead be able to remove the files for good.
+- **Audit log retention:** a deleted account's own entries (logins with IP addresses)
+  stay, because the runtime account may only append to the log. Should old entries be
+  removed after a while (for example by the migrate account in `autohoster backup` or a
+  timer), and after how long?
 - Git hosts to support: GitHub only, or also GitLab / Gitea?
 - Will the webhook port be reachable from the internet, or LAN/VPN only (polling only)?
 - Single server only for now, or multi-host early?

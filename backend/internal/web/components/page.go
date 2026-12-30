@@ -254,8 +254,52 @@ type AdminProfileView struct {
 	LimitValue   string
 	LimitErrors  map[string]string
 	ConfirmError string
+	// DeleteError is the problem of a Delete account form.
+	DeleteError  string
 	MaxSiteLimit uint32
 	Notice       string
+}
+
+// ArchivedSiteRow is one archived site for admins: only name, former
+// owner, type and date (PLANNING.md §4.5; a test checks the fields).
+type ArchivedSiteRow struct {
+	ID          uint64
+	Name        string
+	FormerOwner string
+	Type        string
+	ArchivedAt  time.Time
+}
+
+// ArchivedSitesView is the admin Archived sites page.
+type ArchivedSitesView struct {
+	Sites   []ArchivedSiteRow
+	Page    int
+	HasMore bool
+	Notice  string
+	// Problem is why the transfer of TransferSiteID failed; the username
+	// typed for it is shown again.
+	Problem          string
+	TransferSiteID   uint64
+	TransferUsername string
+}
+
+// archivedPageURL links to a page of the Archived sites list.
+func archivedPageURL(page int) string {
+	return "/admin/archived?page=" + strconv.Itoa(page)
+}
+
+// transferPath is the transfer form's target.
+func transferPath(siteID uint64) string {
+	return "/admin/archived/" + strconv.FormatUint(siteID, 10) + "/transfer"
+}
+
+// transferValue is the username shown in a row's transfer field: what was
+// typed, if this row's transfer just failed.
+func transferValue(view ArchivedSitesView, siteID uint64) string {
+	if view.TransferSiteID == siteID {
+		return view.TransferUsername
+	}
+	return ""
 }
 
 // accountPath links to an account's profile.

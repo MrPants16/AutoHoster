@@ -53,6 +53,12 @@ const (
 	ActionAdminSiteStart   string = "admin_site_start"
 	ActionAdminSiteStop    string = "admin_site_stop"
 	ActionAdminSiteRestart string = "admin_site_restart"
+	// An admin deleted an account (its sites were archived).
+	ActionAccountDelete string = "account_delete"
+	// An admin gave an archived site to an account. The admin's own entry;
+	// the new owner gets site_receive with "admin" as its source.
+	ActionSiteTransfer string = "site_transfer"
+	ActionSiteReceive  string = "site_receive"
 )
 
 // AccountActions are the account-level events admins see for every account
@@ -62,6 +68,7 @@ var AccountActions []string = []string{
 	ActionResetLinkCreate, ActionResetComplete, ActionInviteRevoke, ActionAccountLimit,
 	ActionAccountBlock, ActionAccountUnblock, ActionAccountDisable, ActionAccountEnable,
 	ActionPortRangeChange, ActionPortsReassign, ActionAdminSiteStart, ActionAdminSiteStop, ActionAdminSiteRestart,
+	ActionAccountDelete, ActionSiteTransfer,
 }
 
 // AllActions lists every action, for the audit page's filter.
@@ -74,6 +81,7 @@ var AllActions []string = []string{
 	ActionSitePortChange, ActionSiteCreate, ActionSiteEdit, ActionSiteDelete, ActionSiteCheck,
 	ActionSiteRebuild, ActionSiteStart, ActionSiteStop, ActionSiteRestart,
 	ActionSiteFilesUpload, ActionSiteFilesDelete, ActionAdminSiteStart, ActionAdminSiteStop, ActionAdminSiteRestart,
+	ActionAccountDelete, ActionSiteTransfer, ActionSiteReceive,
 }
 
 // SourceCLI is the "IP" of entries made with the autohoster command line.
