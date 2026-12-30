@@ -119,6 +119,9 @@
 
   /* status pills */
   --pillPadding: var(--spaceXs) var(--spaceM);
+  --bannerPadding: var(--spaceS) var(--spaceM);
+  --fileIndent: 20px;
+  --uploadProgressWidth: 200px;
   --pillDotSize: 8px;
 
   /* misc */

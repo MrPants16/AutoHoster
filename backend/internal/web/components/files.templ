@@ -1,0 +1,131 @@
+package components
+
+import "strconv"
+
+// FilesPanel is the Files panel: upload form, banner and file map. Every
+// upload and delete answers with the whole panel, which replaces itself.
+templ FilesPanel(view FilesView) {
+	<section class="panel section" id="filesPanel">
+		<div class="button-row">
+			<h2 class="section-title">Files</h2>
+			<span class="muted">{ filesSummary(view) }</span>
+		</div>
+		if view.Changed != "" {
+			<div class="banner-warning button-row" role="status">
+				<span>⚠ { view.Changed }</span>
+				<button class="button button-secondary" type="button" hx-post={ sitePathTo(view.SiteID, "rebuild") } hx-target="#siteStatus" hx-swap="outerHTML">Rebuild</button>
+			</div>
+		}
+		if view.Message != "" {
+			if view.Problem {
+				<p class="field-error" role="alert">{ Sentence(view.Message) }</p>
+			} else {
+				<p class="field-ok" role="status">{ Sentence(view.Message) }</p>
+			}
+		}
+		if len(view.Rejected) > 0 {
+			<ul class="plain-list field-error">
+				for _, rejected := range view.Rejected {
+					<li class="mono">{ rejected }</li>
+				}
+			</ul>
+		}
+		@uploadForm(view)
+		@fileTable(view)
+	</section>
+}
+
+// uploadForm uploads a folder and/or files. app.js sends each file's path
+// inside the chosen folder, checks the limits first and shows progress.
+templ uploadForm(view FilesView) {
+	<form
+		id="uploadForm"
+		class="upload-form"
+		hx-post={ filesPath(view.SiteID) }
+		hx-encoding="multipart/form-data"
+		hx-target="#filesPanel"
+		hx-swap="outerHTML"
+		data-max-file={ strconv.FormatInt(view.Limits.MaxFileBytes, 10) }
+		data-max-total={ strconv.FormatInt(view.Limits.MaxTotalBytes, 10) }
+		data-max-files={ strconv.Itoa(view.Limits.MaxFiles) }
+	>
+		<div class="upload-inputs">
+			<label class="field">
+				<span class="field-label">Upload a folder</span>
+				<input class="field-input" type="file" name="files" webkitdirectory multiple/>
+			</label>
+			<label class="field">
+				<span class="field-label">Upload files</span>
+				<input class="field-input" type="file" name="files" multiple/>
+			</label>
+		</div>
+		<fieldset class="upload-options">
+			<legend class="visually-hidden">Upload options</legend>
+			<label class="field-check"><input type="radio" name="mode" value="merge" checked/> <span>Merge — add new files, overwrite files with the same name</span></label>
+			<label class="field-check"><input type="radio" name="mode" value="replace"/> <span>Replace all — the folder will contain only the uploaded files</span></label>
+			<label class="field-check"><input type="checkbox" name="stripTopFolder" value="true" checked/> <span>Put the folder's contents in the site folder (leave out the uploaded folder's own name)</span></label>
+			<label class="field-check"><input type="checkbox" name="rebuildAfter" value="true"/> <span>Rebuild after the upload</span></label>
+		</fieldset>
+		<div class="button-row">
+			<button class="button" type="submit">Upload</button>
+			<progress class="upload-progress" max="100" value="0" hidden></progress>
+			<span class="muted upload-note" aria-live="polite">Up to { strconv.Itoa(view.Limits.MaxFiles) } files, { view.Limits.MaxFileText } per file, { view.Limits.MaxTotalText } in all. Nothing changes until the whole upload has arrived.</span>
+		</div>
+	</form>
+}
+
+// fileTable is the file map: folders first, contents indented below their
+// folder.
+templ fileTable(view FilesView) {
+	if view.Truncated {
+		<p class="field-error">The folder holds too many files and folders to list them all.</p>
+	}
+	<div class="table-wrap">
+		<table class="data-table file-table">
+			<thead>
+				<tr>
+					<th scope="col">Name</th>
+					<th scope="col">Last uploaded</th>
+					<th scope="col"><span class="visually-hidden">Delete</span></th>
+				</tr>
+			</thead>
+			<tbody>
+				if len(view.Rows) == 0 {
+					<tr class="empty-row">
+						<td colspan="3">The folder is empty. Upload the site's files above, then press Rebuild.</td>
+					</tr>
+				}
+				for _, row := range view.Rows {
+					<tr>
+						<td class="cell-truncate" title={ row.Path }>
+							for range indents(row.Depth) {
+								<span class="file-indent"></span>
+							}
+							<span class="mono">{ fileDisplayName(row) }</span>
+							if row.Link {
+								<span class="muted">→ (link)</span>
+							} else if row.Special {
+								<span class="muted">(special file)</span>
+							}
+						</td>
+						<td>{ row.Modified }</td>
+						<td>
+							<button class="link-button" type="button" name="path" value={ row.Path } hx-post={ fileDeletePath(view.SiteID) } hx-target="#filesPanel" hx-swap="outerHTML" hx-confirm={ fileConfirm(row) }>Delete</button>
+						</td>
+					</tr>
+				}
+			</tbody>
+		</table>
+	</div>
+	if view.Pages > 1 {
+		<nav class="pagination" aria-label="File pages">
+			if view.Page > 1 {
+				<button class="link-button" type="button" hx-get={ filesPageURL(view.SiteID, view.Page-1) } hx-target="#filesPanel" hx-swap="outerHTML">← Previous</button>
+			}
+			<span class="muted">Page { strconv.Itoa(view.Page) } of { strconv.Itoa(view.Pages) }</span>
+			if view.Page < view.Pages {
+				<button class="link-button" type="button" hx-get={ filesPageURL(view.SiteID, view.Page+1) } hx-target="#filesPanel" hx-swap="outerHTML">Next →</button>
+			}
+		</nav>
+	}
+}

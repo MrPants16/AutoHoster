@@ -29,6 +29,10 @@ const (
 	KeyBuildTimeoutMin    string = "AUTOHOSTER_BUILD_TIMEOUT_MIN"
 	KeyHealthTimeoutSec   string = "AUTOHOSTER_HEALTH_TIMEOUT_SEC"
 	KeyGitCAFile          string = "AUTOHOSTER_GIT_CA_FILE"
+	KeyUploadMaxFileMB    string = "AUTOHOSTER_UPLOAD_MAX_FILE_MB"
+	KeyUploadMaxTotalMB   string = "AUTOHOSTER_UPLOAD_MAX_TOTAL_MB"
+	KeyUploadMaxFiles     string = "AUTOHOSTER_UPLOAD_MAX_FILES"
+	KeyUploadMinFreeMB    string = "AUTOHOSTER_UPLOAD_MIN_FREE_MB"
 	KeyBackupDir          string = "AUTOHOSTER_BACKUP_DIR"
 	KeyBackupAgeRecipient string = "AUTOHOSTER_BACKUP_AGE_RECIPIENT"
 	KeyLogLevel           string = "AUTOHOSTER_LOG_LEVEL"
@@ -75,6 +79,10 @@ var allKeys []keySpec = []keySpec{
 	{name: KeyBuildTimeoutMin, defaultValue: "20"},
 	{name: KeyHealthTimeoutSec, defaultValue: "60"},
 	{name: KeyGitCAFile},
+	{name: KeyUploadMaxFileMB, defaultValue: "100"},
+	{name: KeyUploadMaxTotalMB, defaultValue: "1024"},
+	{name: KeyUploadMaxFiles, defaultValue: "5000"},
+	{name: KeyUploadMinFreeMB, defaultValue: "1024"},
 	{name: KeyBackupDir},
 	{name: KeyBackupAgeRecipient},
 	{name: KeyLogLevel, defaultValue: "info"},
@@ -87,7 +95,9 @@ var commandKeys map[Command][]string = map[Command][]string{
 	CommandServe: {
 		KeyBaseURL, KeyListenAddr, KeyWebhookListenAddr, KeyTrustedProxies,
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
-		KeyMasterKey, KeySitesRoot, KeyGitCAFile, KeyLogLevel, KeyLogFormat,
+		KeyMasterKey, KeySitesRoot, KeyGitCAFile,
+		KeyUploadMaxFileMB, KeyUploadMaxTotalMB, KeyUploadMaxFiles, KeyUploadMinFreeMB,
+		KeyLogLevel, KeyLogFormat,
 	},
 	CommandExecutor: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,

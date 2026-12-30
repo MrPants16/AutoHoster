@@ -270,7 +270,13 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 		Ports:          ports.New(ports.Options{DB: database, Policy: PortPolicy(settings)}),
 		SQL:            database,
 		Git:            gitops.Runner{CAFile: settings.Executor.GitCAFile},
-		Logger:         logger,
+		Uploads: server.UploadLimits{
+			MaxFileBytes:  settings.Uploads.MaxFileBytes,
+			MaxTotalBytes: settings.Uploads.MaxTotalBytes,
+			MaxFiles:      settings.Uploads.MaxFiles,
+			MinFreeBytes:  settings.Uploads.MinFreeBytes,
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		logger.Error("start dashboard", slog.Any("error", err))

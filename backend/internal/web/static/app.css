@@ -602,3 +602,43 @@ code,
   clip-path: var(--hiddenClip);
   white-space: nowrap;
 }
+
+/* Files panel (sites without a repository) */
+.banner-warning {
+  margin-top: var(--spaceM);
+  padding: var(--bannerPadding);
+  border-radius: var(--radiusMedium);
+  background: var(--colorFlagBg);
+  color: var(--colorFlagText);
+}
+
+.upload-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spaceM);
+  margin: var(--spaceM) 0;
+}
+
+.upload-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spaceM);
+}
+
+.upload-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spaceS);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.upload-progress {
+  width: var(--uploadProgressWidth);
+}
+
+.file-indent {
+  display: inline-block;
+  width: var(--fileIndent);
+}

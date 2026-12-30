@@ -38,7 +38,9 @@ type siteLimits struct {
 	checks  *ratelimit.Limiter // live and full form checks
 	repo    *ratelimit.Limiter // git ls-remote (stricter: it reaches out)
 	actions *ratelimit.Limiter // buttons and form saves
+	files   *ratelimit.Limiter // uploads and deletes in the Files panel
 	streams *streamCounter     // open live build logs
+	busy    *siteBusy          // one upload or delete per site at a time
 }
 
 func newSiteLimits() siteLimits {
@@ -46,7 +48,9 @@ func newSiteLimits() siteLimits {
 		checks:  ratelimit.New(perMinute(120, 40)),
 		repo:    ratelimit.New(perMinute(20, 10)),
 		actions: ratelimit.New(perMinute(60, 20)),
+		files:   ratelimit.New(perMinute(60, 30)),
 		streams: newStreamCounter(maxStreamsPerUser),
+		busy:    newSiteBusy(),
 	}
 }
 

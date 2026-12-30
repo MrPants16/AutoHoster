@@ -182,13 +182,14 @@ type Entry struct {
 	Size    int64
 	ModTime time.Time
 	// Special is set for symlinks, devices, sockets and pipes (shown, never
-	// followed).
+	// followed); Link for symlinks.
 	Special bool
+	Link    bool
 }
 
-// List walks the folder, without following symlinks, in path order. It
-// stops with an error after maxEntries entries (0 = no limit). AutoHoster's
-// own temporary files are left out.
+// List walks the folder, without following symlinks, in path order. After
+// maxEntries entries (0 = no limit) it stops and returns those entries with
+// ErrTooManyEntries. AutoHoster's own temporary files are left out.
 func (d *SiteDir) List(ctx context.Context, maxEntries int) ([]Entry, error) {
 	var entries []Entry
 	var walkErr error = fs.WalkDir(d.root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
@@ -208,7 +209,7 @@ func (d *SiteDir) List(ctx context.Context, maxEntries int) ([]Entry, error) {
 			return nil
 		}
 		if maxEntries > 0 && len(entries) >= maxEntries {
-			return fmt.Errorf("more than %d files and folders", maxEntries)
+			return fmt.Errorf("more than %d: %w", maxEntries, ErrTooManyEntries)
 		}
 		var info fs.FileInfo
 		info, err = entry.Info()
@@ -222,9 +223,13 @@ func (d *SiteDir) List(ctx context.Context, maxEntries int) ([]Entry, error) {
 			Size:    sizeOf(info),
 			ModTime: info.ModTime(),
 			Special: !mode.IsRegular() && !mode.IsDir(),
+			Link:    mode&fs.ModeSymlink != 0,
 		})
 		return nil
 	})
+	if errors.Is(walkErr, ErrTooManyEntries) {
+		return entries, fmt.Errorf("list site folder: %w", walkErr)
+	}
 	if walkErr != nil {
 		return nil, fmt.Errorf("list site folder: %w", walkErr)
 	}
@@ -261,14 +266,21 @@ func (d *SiteDir) WriteFile(name string, content io.Reader, maxBytes int64) (int
 	if err != nil {
 		return 0, err
 	}
+	return writeAtomic(d.root, name, content, maxBytes)
+}
+
+// writeAtomic is WriteFile in any folder (the site folder or an upload's
+// staging folder). name must already be validated.
+func writeAtomic(root *os.Root, name string, content io.Reader, maxBytes int64) (int64, error) {
 	var info fs.FileInfo
-	info, err = d.root.Lstat(name)
+	var err error
+	info, err = root.Lstat(name)
 	if err == nil && info.IsDir() {
 		return 0, ErrIsFolder
 	}
 	var parent string = path.Dir(name)
 	if parent != "." {
-		err = d.root.MkdirAll(parent, DirMode)
+		err = root.MkdirAll(parent, DirMode)
 		if err != nil {
 			return 0, fmt.Errorf("create folder: %w", err)
 		}
@@ -279,13 +291,13 @@ func (d *SiteDir) WriteFile(name string, content io.Reader, maxBytes int64) (int
 		return 0, err
 	}
 	var file *os.File
-	file, err = d.root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, FileMode)
+	file, err = root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, FileMode)
 	if err != nil {
 		return 0, fmt.Errorf("create file: %w", err)
 	}
 	var cleanup = func() {
 		_ = file.Close()
-		_ = d.root.Remove(temp)
+		_ = root.Remove(temp)
 	}
 	var reader io.Reader = content
 	if maxBytes > 0 {
@@ -308,12 +320,12 @@ func (d *SiteDir) WriteFile(name string, content io.Reader, maxBytes int64) (int
 	}
 	err = file.Close()
 	if err != nil {
-		_ = d.root.Remove(temp)
+		_ = root.Remove(temp)
 		return 0, fmt.Errorf("close file: %w", err)
 	}
-	err = d.root.Rename(temp, name)
+	err = root.Rename(temp, name)
 	if err != nil {
-		_ = d.root.Remove(temp)
+		_ = root.Remove(temp)
 		return 0, fmt.Errorf("store file: %w", err)
 	}
 	return written, nil
@@ -329,24 +341,38 @@ func tempName(parent string) (string, error) {
 	return path.Join(parent, tempPrefix+hex.EncodeToString(random)), nil
 }
 
-// Remove deletes a file or a folder with everything in it. Symlinks are
-// removed themselves, never followed. The site folder itself can't be
-// removed this way.
-func (d *SiteDir) Remove(name string) error {
+// Remove deletes a file or a folder with everything in it and returns how
+// many files (not folders) were removed. Symlinks are removed themselves,
+// never followed. The site folder itself can't be removed this way.
+func (d *SiteDir) Remove(name string) (int, error) {
 	var err error = ValidatePath(name)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = d.root.Lstat(name)
+	var info fs.FileInfo
+	info, err = d.root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return ErrNotFound
+		return 0, ErrNotFound
 	}
 	if err != nil {
-		return fmt.Errorf("check path: %w", err)
+		return 0, fmt.Errorf("check path: %w", err)
+	}
+	var files int = 1
+	if info.IsDir() {
+		files = 0
+		err = fs.WalkDir(d.root.FS(), name, func(_ string, entry fs.DirEntry, walkErr error) error {
+			if walkErr == nil && !entry.IsDir() {
+				files++
+			}
+			return nil
+		})
+		if err != nil {
+			return 0, fmt.Errorf("count files: %w", err)
+		}
 	}
 	err = d.root.RemoveAll(name)
 	if err != nil {
-		return fmt.Errorf("remove: %w", err)
+		return 0, fmt.Errorf("remove: %w", err)
 	}
-	return nil
+	return files, nil
 }

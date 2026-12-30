@@ -416,38 +416,50 @@ reconnects).
 
 ## 4. Files — sites without repo only (`user`, own sites)
 
-All return `400` for sites that have a repository.
+All return `400` for sites that have a repository, and `404` for another account's
+site.
 
 ### `GET /sites/{siteId}/files?page={n}` — `user`
-Fragment: the file map table (name, last uploaded, delete button), folders first,
-1 000 rows per page. Names only; files are never opened.
+Fragment: the whole Files panel (upload form, "files changed since last build" banner,
+file map with name, last uploaded and a delete button). Folders first, contents
+indented below their folder, 1 000 rows per page. Names only (`Lstat`); files are never
+opened. Links show as "→ (link)" and are never followed.
 
-### `POST /sites/{siteId}/files` — `user` · rate-limited
-`multipart/form-data`, streamed to disk.
+### `POST /sites/{siteId}/files` — `user` · rate-limited (60/min per account)
+`multipart/form-data`, streamed to disk, CSRF token in the `X-CSRF-Token` header (the
+body is never parsed as a form). This route has its own body limit and a 60-minute
+deadline instead of the global ones.
 
 | Part | Type | Rules |
 |---|---|---|
 | `mode` | string | `merge` (default) \| `replace` |
-| `stripTopFolder` | bool | default `true` (folder uploads) |
-| `rebuildAfter` | bool | default `false` |
-| `paths` | string, repeated | relative path of each file, same order as `files` (from `webkitRelativePath`) |
-| `files` | file, repeated | the files |
+| `stripTopFolder` | bool | `true` = an upload that is one folder (`mysite/…`) lands without that folder's name (the form ticks it) |
+| `rebuildAfter` | bool | `true` = queue a rebuild afterwards |
+| `files` | file, repeated | each file's **file name is its relative path** (`mysite/css/a.css`, from `webkitRelativePath`; `app.js` sets it). Read from the raw `Content-Disposition`, then checked per §9.9 |
 
-Limits: 100 MiB per file, 1 GiB per upload, 5 000 files (defaults). Paths validated per
-§9.9 and written through `os.Root`.
+Limits (`.env`, defaults): `AUTOHOSTER_UPLOAD_MAX_FILE_MB` 100,
+`AUTOHOSTER_UPLOAD_MAX_TOTAL_MB` 1024, `AUTOHOSTER_UPLOAD_MAX_FILES` 5000, and
+`AUTOHOSTER_UPLOAD_MIN_FREE_MB` 1024 that must stay free on the NAS.
 
-- **Success:** `200` updated table fragment + toast "Uploaded 12 files (3.1 MiB)";
-  rebuild queued if asked (`202`).
-- `413` too large · `422` invalid paths (fragment lists the rejected ones; nothing is
-  written in `replace` mode) · `507` not enough NAS space.
+All files go into a staging folder first; only when every file has arrived and passed
+the checks are they moved into the site folder. **Any refusal changes nothing**, in both
+modes.
 
-### `POST /sites/{siteId}/files/delete` — `user`
+- **Success:** `200` panel + "Uploaded 12 files (3.1 MiB)" (+ "rebuild queued", or why
+  not).
+- `409` another upload/delete of the site is running, or a build of it is running ·
+  `413` a file, the upload or the file count is too large · `422` refused paths (the
+  panel lists up to 25 with the reason), a file/folder clash, or no files · `507` not
+  enough space on the NAS.
+
+### `POST /sites/{siteId}/files/delete` — `user` · rate-limited
 | Field | Type | Rules |
 |---|---|---|
-| `path` | string | relative path, same rules as uploads, not the root |
+| `path` | string | relative path, same rules as uploads, not the site folder itself |
 
-- **Success:** `200` empty body (HTMX removes the row) + toast "Deleted css/ (12 files)".
-- `404` path doesn't exist.
+- **Success:** `200` panel + "Deleted css/ (12 files)". A path that is already gone also
+  answers `200` ("… was already gone").
+- `409` like uploads · `422` invalid path.
 
 ---
 

@@ -28,6 +28,9 @@ templ SitePage(page Page, view SitePageView) {
 			</div>
 			<div id="dockerfile"></div>
 		</section>
+		if view.Files != nil {
+			@FilesPanel(*view.Files)
+		}
 		<section class="panel section">
 			<h2 class="section-title">Deployments</h2>
 			<div id="deployments">

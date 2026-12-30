@@ -415,13 +415,20 @@ Files                                       [ Upload folder ]  [ Upload files ]
 - **Upload folder** uses `<input type="file" webkitdirectory multiple>`, which all
   current browsers support. **Upload files** uses `<input type="file" multiple>`.
   Relative paths come from each file's `webkitRelativePath`.
-- Upload progress is shown with HTMX's `htmx:xhr:progress` event.
+- Upload progress is shown with HTMX's `htmx:xhr:progress` event (in `static/app.js`,
+  which also sends each file's path inside the folder as its file name and checks the
+  limits before sending).
+- **Both modes stage the whole upload** in `.autohoster-staging-<id>` inside the site
+  folder first. A refused file (bad name, too large, a file where a folder is) means
+  **nothing** changes.
 - **Merge** (default): new files are added, files with the same path are overwritten,
   nothing else is touched.
-- **Replace all** (asks for confirmation): the upload goes into a staging folder
-  `.autohoster-staging-<id>` first. Only when the whole upload has succeeded is it
-  swapped in place of the old contents. A failed or cancelled upload never leaves the
-  site half-replaced.
+- **Replace all** (asks for confirmation): only when the whole upload has arrived are
+  the old contents moved aside (`.autohoster-old-<id>`), the new ones moved in and the
+  old ones removed; a failed move puts everything back. A failed or cancelled upload
+  never leaves the site half-replaced.
+- Uploads and deletes wait for a running build of the site (`409`), and only one upload
+  or delete per site runs at a time.
 - Uploading does **not** rebuild automatically unless "Rebuild after upload" is ticked.
   The panel shows a "Files changed since last build" warning with a Rebuild button.
 
@@ -1171,11 +1178,12 @@ equivalent to root on the host, so it is treated as a high-value target.
 - **Never trust the browser:** file names, paths, sizes and MIME types sent by the
   browser are all re-checked server-side. Content type is not used for anything.
 - **Limits:** per file (default 100 MiB), per upload (default 1 GiB), files per upload
-  (default 5 000), enforced with `http.MaxBytesReader`. Uploads are streamed straight to
-  disk with `r.MultipartReader()`, never buffered in memory. Free space on the NAS is
-  checked first.
+  (default 5 000), set in `.env` (`AUTOHOSTER_UPLOAD_*`) and enforced with
+  `http.MaxBytesReader`. Uploads are streamed straight to disk with
+  `r.MultipartReader()`, never buffered in memory. Free space on the NAS is checked
+  first (`AUTOHOSTER_UPLOAD_MIN_FREE_MB` must stay free).
 - **Atomic writes:** each file goes to a temp file in the same folder, is `fsync`ed, then
-  renamed over the target. Replace-all uses a staging folder (§4.2.1).
+  renamed over the target. Every upload uses a staging folder (§4.2.1).
 - **Permissions:** files `0644`, folders `0755`, owned by the AutoHoster sites group.
   No execute bits, no symlinks created, special files (devices, FIFOs) rejected.
 - **Files are data only:** AutoHoster never opens, executes, previews or serves uploaded
@@ -1241,22 +1249,23 @@ The detailed build order for these phases, with a "Done when" check per step, is
 - [ ] Persistent data folder per site on the server, mounted at `/data`, size shown (§3.1)
 - [ ] `autohoster backup` + systemd timer: encrypted MySQL dump and persistent data to
       a NAS share (§3.2)
-- [ ] Settings page (admins): port range stored in MySQL
-- [ ] "Host a new site" form: optional repo URL, project name, folder name, optional port,
+- [x] Settings page (admins): port range stored in MySQL
+- [x] "Host a new site" form: optional repo URL, project name, folder name, optional port,
       site type dropdown with per-type settings; live + server-side checks, confirm step,
       then first deploy (§4.3)
-- [ ] Site types with generated Dockerfiles: Static, Python — Gunicorn,
+- [x] Site types with generated Dockerfiles: Static, Python — Gunicorn,
       Python — Uvicorn, Node.js, Custom Dockerfile (§6.1)
-- [ ] Sites without repo: build from folder, Rebuild button, never auto-update
-- [ ] Files panel for sites without repo: folder/file upload (merge / replace all),
+- [x] Sites without repo: build from folder, Rebuild button, never auto-update
+- [x] Files panel for sites without repo: folder/file upload (merge / replace all),
       file map table (name, last uploaded, delete), upload hardening (§9.9)
-- [ ] Edit/delete site
-- [ ] Site list page (status, port, last update, commit) with 5 s refresh
-- [ ] Site detail page with Check for update / Start / Stop / Restart
-- [ ] Manual deploy: fetch → `docker build` → stop old / start new
+- [x] Edit/delete site
+- [x] Site list page (status, port, last update, commit) with 5 s refresh
+- [x] Site detail page with Check for update / Start / Stop / Restart
+- [x] Manual deploy: fetch → `docker build` → stop old / start new
 - [ ] Status monitor (container state + HTTP health check) and metrics sampling
       (CPU, memory, network in Gbps, data size), needed for the admin usage view
-- [ ] Deployment history + live log view (SSE)
+- [ ] Deployment history + live log view (SSE) — history and live build log done
+      (Step 11); the container's live log comes with the monitor (Step 13)
 
 ### Phase 2 — Automatic Deploys & Metrics
 - [ ] Webhook listener (separate port) with HMAC verification (GitHub first)

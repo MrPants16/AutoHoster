@@ -19,6 +19,7 @@ templ layout(page Page) {
 			<link rel="stylesheet" href={ web.AssetPath("app.css") }/>
 			<script src={ web.AssetPath("htmx.min.js") } defer></script>
 			<script src={ web.AssetPath("htmx-sse.js") } defer></script>
+			<script src={ web.AssetPath("app.js") } defer></script>
 		</head>
 		<body hx-headers={ csrfHeaders(page.CSRFToken) }>
 			<header class="top-bar">

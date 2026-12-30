@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -160,8 +161,8 @@ func rateLimit(limiter *ratelimit.Limiter, failed errorRenderer) func(http.Handl
 func requestTimeout(timeout time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Live logs (…/stream) set their own, longer limit.
-			if strings.HasSuffix(r.URL.Path, "/stream") && r.Method == http.MethodGet {
+			// Live logs (…/stream) and uploads set their own, longer limit.
+			if (strings.HasSuffix(r.URL.Path, "/stream") && r.Method == http.MethodGet) || isUpload(r) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -174,12 +175,25 @@ func requestTimeout(timeout time.Duration) func(http.Handler) http.Handler {
 	}
 }
 
+// uploadPath is the Files panel's upload route (POST /sites/{id}/files),
+// which has its own body limit and deadline (handleUpload).
+var uploadPath *regexp.Regexp = regexp.MustCompile(`^/sites/[0-9]{1,20}/files$`)
+
+// isUpload is a request to the upload route.
+func isUpload(r *http.Request) bool {
+	return r.Method == http.MethodPost && uploadPath.MatchString(r.URL.Path)
+}
+
 // limitBody caps request bodies. Reading past the limit fails with
 // *http.MaxBytesError, which handlers answer with 413. Routes with bigger
-// bodies (uploads, Step 8) raise the limit themselves.
+// bodies (uploads) are left out here and set their own limit.
 func limitBody(maxBytes int64, failed errorRenderer) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isUpload(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if r.ContentLength > maxBytes {
 				w.Header().Set("Connection", "close")
 				failed(w, r, http.StatusRequestEntityTooLarge, nil)

@@ -209,6 +209,8 @@ type SitePageView struct {
 	Deployments DeploymentsView
 	Activity    ActivityView
 	Notice      string
+	// Files is the Files panel; nil for sites with a repository.
+	Files *FilesView
 }
 
 // SiteEditView is the "Edit site" page.

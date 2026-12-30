@@ -30,12 +30,21 @@ type sitesEnv struct {
 
 func newSitesEnv(t *testing.T) *sitesEnv {
 	t.Helper()
+	return newSitesEnvWith(t, nil)
+}
+
+// newSitesEnvWith is newSitesEnv with changed server options.
+func newSitesEnvWith(t *testing.T, change func(*dashboard.Options)) *sitesEnv {
+	t.Helper()
 	var gitURL string
 	var repoRoot string
 	var caFile string
 	gitURL, repoRoot, caFile = startGitServer(t)
 	var env *authEnv = newAuthEnvWith(t, func(options *dashboard.Options) {
 		options.Git = gitops.Runner{CAFile: caFile}
+		if change != nil {
+			change(options)
+		}
 	})
 	var _, err = env.ports.SetRange(context.Background(), ports.Actor{IP: "cli"}, "8100", "8149")
 	if err != nil {

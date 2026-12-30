@@ -17,14 +17,14 @@ func TestEmbeddedAssets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"tokens.css", "app.css", "htmx.min.js", "htmx-sse.js"} {
+	for _, name := range []string{"tokens.css", "app.css", "htmx.min.js", "htmx-sse.js", "app.js"} {
 		var path string = assets.Path(name)
 		if !hashedNamePattern.MatchString(path) {
 			t.Errorf("%s → %s: not a hashed name", name, path)
 		}
 	}
-	if len(assets.byHashed) != 4 {
-		t.Errorf("%d static files embedded, want exactly 4", len(assets.byHashed))
+	if len(assets.byHashed) != 5 {
+		t.Errorf("%d static files embedded, want exactly 5", len(assets.byHashed))
 	}
 }
 

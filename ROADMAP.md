@@ -320,20 +320,32 @@ keys, Phase 2).
 restart and delete them; all cross-account tests pass. ✔ (`TestHostAndManageSites`,
 `TestSiteRoutesAre404ForOtherAccounts`, `TestRemoveArchivedSite`)
 
-### Step 12 — Files panel
+### Step 12 — Files panel ✔
 **Goal:** upload sites without Git. (§4.2.1, §9.9)
 
-- [ ] File map table (names + last uploaded, folders first, pagination)
-- [ ] Upload folder / files: streamed multipart, Merge and Replace all (staging folder),
-      strip top folder, Rebuild after upload, progress
-- [ ] Delete file / folder with confirmation
-- [ ] Limits (per file, per upload, file count, free space)
-- [ ] "Files changed since last build" banner
-- [ ] Tests: traversal attempts, symlinks, oversized uploads, XSS file names,
-      failed Replace all leaves old files intact
+- [x] File map table (names + last uploaded, folders first, contents indented,
+      1 000 rows per page; links shown as "→ (link)", never followed)
+- [x] Upload folder / files: streamed multipart into a staging folder, Merge and Replace
+      all, strip the top folder, Rebuild after upload, progress bar (`app.js`)
+- [x] Delete file / folder with confirmation ("Delete folder css/ and its 12 files?")
+- [x] Limits (per file, per upload, file count, free space on the NAS), all in `.env`
+      (`AUTOHOSTER_UPLOAD_*`), checked in the browser first and always on the server
+- [x] "Files changed since last build" banner with a Rebuild button
+- [x] Tests: traversal attempts, symlinks, oversized uploads, XSS file names, failed
+      Replace all leaves old files intact, CSRF, sites with a repository refused
+
+Also decided here: **Merge is all-or-nothing too.** Both modes stage the whole upload
+first, so a refused file (bad name, too large, file/folder clash) means nothing at all
+is changed. Uploads and deletes are refused (`409`) while a build of the site runs, and
+one upload or delete per site runs at a time.
+
+Left for later: `.zip` upload (Phase 2); after a server crash in the middle of a Replace
+all, the old files stay in a hidden `.autohoster-old-…` folder in the site folder
+(never deleted automatically, an admin recovers or removes it by hand).
 
 **Done when:** all upload/delete tests pass and a no-repo site can be fully managed
-through the browser.
+through the browser. ✔ (`TestFilesPanel`, `internal/sitefs` upload tests, checked in
+Chromium)
 
 ### Step 13 — Monitoring & admin usage
 **Goal:** status and usage numbers for owners and admins. (§4.5)

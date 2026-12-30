@@ -105,6 +105,9 @@ type Config struct {
 	// Executor holds the executor's settings (ROADMAP Steps 9–10).
 	Executor Executor
 
+	// Uploads holds the limits of the Files panel (ROADMAP Step 12).
+	Uploads Uploads
+
 	BackupDir          string
 	BackupAgeRecipient string
 
@@ -126,6 +129,17 @@ type Executor struct {
 	BuildTimeout  time.Duration
 	HealthTimeout time.Duration
 	GitCAFile     string // extra CA bundle for a self-hosted git server
+}
+
+// bytesPerMB converts the *_MB settings.
+const bytesPerMB int64 = 1 << 20
+
+// Uploads holds the limits of the Files panel (PLANNING.md §9.9).
+type Uploads struct {
+	MaxFileBytes  int64 // largest single file
+	MaxTotalBytes int64 // largest upload (all files together)
+	MaxFiles      int   // most files in one upload
+	MinFreeBytes  int64 // space that must stay free on the NAS after an upload
 }
 
 // Problem is one invalid or missing setting.
@@ -321,6 +335,22 @@ func (c *Config) parse() []Problem {
 	c.Executor.HealthTimeout = time.Duration(seconds) * time.Second
 	c.Executor.GitCAFile, err = parsePath(c.values[KeyGitCAFile])
 	add(KeyGitCAFile, err)
+
+	var megabytes int
+	megabytes, err = parseIntRange(c.values[KeyUploadMaxFileMB], 1, 102400)
+	add(KeyUploadMaxFileMB, err)
+	c.Uploads.MaxFileBytes = int64(megabytes) * bytesPerMB
+	megabytes, err = parseIntRange(c.values[KeyUploadMaxTotalMB], 1, 1048576)
+	add(KeyUploadMaxTotalMB, err)
+	c.Uploads.MaxTotalBytes = int64(megabytes) * bytesPerMB
+	if err == nil && c.Uploads.MaxFileBytes > c.Uploads.MaxTotalBytes {
+		add(KeyUploadMaxFileMB, fmt.Errorf("must not be larger than %s", KeyUploadMaxTotalMB))
+	}
+	c.Uploads.MaxFiles, err = parseIntRange(c.values[KeyUploadMaxFiles], 1, 100000)
+	add(KeyUploadMaxFiles, err)
+	megabytes, err = parseIntRange(c.values[KeyUploadMinFreeMB], 0, 1048576)
+	add(KeyUploadMinFreeMB, err)
+	c.Uploads.MinFreeBytes = int64(megabytes) * bytesPerMB
 
 	c.BackupDir, err = parsePath(c.values[KeyBackupDir])
 	add(KeyBackupDir, err)

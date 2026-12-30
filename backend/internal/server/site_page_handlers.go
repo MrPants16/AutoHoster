@@ -73,6 +73,10 @@ func (s *Server) handleSitePage(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusInternalServerError, err)
 		return
 	}
+	if !site.RepoUrl.Valid {
+		var files components.FilesView = s.filesView(r.Context(), site, 1)
+		view.Files = &files
+	}
 	switch r.URL.Query().Get("notice") {
 	case "created":
 		view.Notice = "The site was created."

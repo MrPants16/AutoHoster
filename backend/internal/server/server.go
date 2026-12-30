@@ -81,6 +81,8 @@ type Options struct {
 	SQL *sql.DB
 	// Git checks repository URLs on the "Host a site" form (git ls-remote).
 	Git gitops.Runner
+	// Uploads are the Files panel's limits; zero values use the defaults.
+	Uploads UploadLimits
 	// Now is the clock; nil means time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -96,8 +98,10 @@ type Server struct {
 	siteLimits siteLimits
 	sites      *sitefs.Root
 	confirmKey []byte
-	dashboard  http.Handler
-	webhook    http.Handler
+	// uploadLimits are Options.Uploads with defaults filled in.
+	uploadLimits UploadLimits
+	dashboard    http.Handler
+	webhook      http.Handler
 }
 
 // errorRenderer answers a request with a generic error page. cause is
@@ -140,14 +144,15 @@ func New(options Options) (*Server, error) {
 		options.Git.Timeout = repoCheckTimeout
 	}
 	var server *Server = &Server{
-		options:    options,
-		logger:     options.Logger,
-		assets:     assets,
-		accounts:   options.Accounts,
-		limits:     newAuthLimits(),
-		siteLimits: newSiteLimits(),
-		sites:      sites,
-		confirmKey: deriveConfirmKey(options.CSRFKey),
+		options:      options,
+		logger:       options.Logger,
+		assets:       assets,
+		accounts:     options.Accounts,
+		limits:       newAuthLimits(),
+		siteLimits:   newSiteLimits(),
+		sites:        sites,
+		confirmKey:   deriveConfirmKey(options.CSRFKey),
+		uploadLimits: options.Uploads.withDefaults(),
 	}
 	server.dashboard = server.dashboardRoutes()
 	server.webhook = server.webhookRoutes()
@@ -249,6 +254,9 @@ func (s *Server) dashboardRoutes() http.Handler {
 				site.Post("/restart", s.handleSiteAction(store.JobsActionRestart))
 				site.Get("/activity", s.handleSiteActivity)
 				site.Get("/dockerfile", s.handleDockerfile)
+				site.Get("/files", s.handleFiles)
+				site.Post("/files", s.handleUpload)
+				site.Post("/files/delete", s.handleFileDelete)
 				site.Get("/deployments", s.handleDeployments)
 				site.Get("/deployments/{deploymentID}/logs", s.handleDeployLog)
 				site.Get("/deployments/{deploymentID}/logs/stream", s.handleDeployLogStream)

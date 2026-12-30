@@ -45,6 +45,8 @@ const (
 	ActionSiteStart         string = "site_start"
 	ActionSiteStop          string = "site_stop"
 	ActionSiteRestart       string = "site_restart"
+	ActionSiteFilesUpload   string = "site_files_upload"
+	ActionSiteFilesDelete   string = "site_files_delete"
 )
 
 // AccountActions are the account-level events admins see for every account
@@ -65,6 +67,7 @@ var AllActions []string = []string{
 	ActionAccountDisable, ActionAccountEnable, ActionPortRangeChange, ActionPortsReassign,
 	ActionSitePortChange, ActionSiteCreate, ActionSiteEdit, ActionSiteDelete, ActionSiteCheck,
 	ActionSiteRebuild, ActionSiteStart, ActionSiteStop, ActionSiteRestart,
+	ActionSiteFilesUpload, ActionSiteFilesDelete,
 }
 
 // SourceCLI is the "IP" of entries made with the autohoster command line.

@@ -231,7 +231,7 @@ func TestFilesCantEscapeTheSiteFolder(t *testing.T) {
 	if _, err = fs.ReadFile(site.FS(), "abs/hostname"); err == nil {
 		t.Error("read through a symlink to /etc")
 	}
-	if err = site.Remove("out/target.txt"); err == nil {
+	if _, err = site.Remove("out/target.txt"); err == nil {
 		t.Error("removed a file through a symlink")
 	}
 	var data []byte
@@ -243,8 +243,9 @@ func TestFilesCantEscapeTheSiteFolder(t *testing.T) {
 		t.Errorf("sibling site changed: %v", entries)
 	}
 	// Removing the symlink removes only the link.
-	if err = site.Remove("out"); err != nil {
-		t.Fatal(err)
+	var removed int
+	if removed, err = site.Remove("out"); err != nil || removed != 1 {
+		t.Fatal(removed, err)
 	}
 	if _, err = os.Stat(filepath.Join(outside, "target.txt")); err != nil {
 		t.Errorf("removing the link removed its target: %v", err)
@@ -254,7 +255,7 @@ func TestFilesCantEscapeTheSiteFolder(t *testing.T) {
 		if _, err = site.WriteFile(name, strings.NewReader("x"), 0); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("WriteFile(%q): %v", name, err)
 		}
-		if err = site.Remove(name); !errors.Is(err, ErrInvalidPath) {
+		if _, err = site.Remove(name); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("Remove(%q): %v", name, err)
 		}
 	}
@@ -330,10 +331,14 @@ func TestWriteFileIsAtomicAndLimited(t *testing.T) {
 	if _, err = site.List(context.Background(), 2); err == nil {
 		t.Error("List ignored maxEntries")
 	}
-	if err = site.Remove("css"); err != nil {
-		t.Fatal(err)
+	if _, err = site.List(context.Background(), 2); !errors.Is(err, ErrTooManyEntries) {
+		t.Errorf("List over the limit: %v", err)
 	}
-	if err = site.Remove("css"); !errors.Is(err, ErrNotFound) {
+	var removed int
+	if removed, err = site.Remove("css"); err != nil || removed != 1 {
+		t.Fatal(removed, err)
+	}
+	if _, err = site.Remove("css"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Remove(missing): %v", err)
 	}
 }
