@@ -7,6 +7,8 @@ const (
 	KeyListenAddr           string = "AUTOHOSTER_LISTEN_ADDR"
 	KeyWebhookListenAddr    string = "AUTOHOSTER_WEBHOOK_LISTEN_ADDR"
 	KeyTrustedProxies       string = "AUTOHOSTER_TRUSTED_PROXIES"
+	KeyTLSCertFile          string = "AUTOHOSTER_TLS_CERT_FILE"
+	KeyTLSKeyFile           string = "AUTOHOSTER_TLS_KEY_FILE"
 	KeyDBHost               string = "AUTOHOSTER_DB_HOST"
 	KeyDBPort               string = "AUTOHOSTER_DB_PORT"
 	KeyDBName               string = "AUTOHOSTER_DB_NAME"
@@ -37,6 +39,7 @@ const (
 	KeyUploadMinFreeMB      string = "AUTOHOSTER_UPLOAD_MIN_FREE_MB"
 	KeyBackupDir            string = "AUTOHOSTER_BACKUP_DIR"
 	KeyBackupAgeRecipient   string = "AUTOHOSTER_BACKUP_AGE_RECIPIENT"
+	KeyBackupKeep           string = "AUTOHOSTER_BACKUP_KEEP"
 	KeyLogLevel             string = "AUTOHOSTER_LOG_LEVEL"
 	KeyLogFormat            string = "AUTOHOSTER_LOG_FORMAT"
 	// KeyDevMySQLRootPassword is read only by deploy/dev/compose.yaml.
@@ -59,6 +62,8 @@ var allKeys []keySpec = []keySpec{
 	{name: KeyListenAddr, defaultValue: "127.0.0.1:8080"},
 	{name: KeyWebhookListenAddr},
 	{name: KeyTrustedProxies},
+	{name: KeyTLSCertFile},
+	{name: KeyTLSKeyFile},
 	{name: KeyDBHost, defaultValue: "127.0.0.1"},
 	{name: KeyDBPort, defaultValue: "3306"},
 	{name: KeyDBName, defaultValue: "autohoster"},
@@ -89,6 +94,7 @@ var allKeys []keySpec = []keySpec{
 	{name: KeyUploadMinFreeMB, defaultValue: "1024"},
 	{name: KeyBackupDir},
 	{name: KeyBackupAgeRecipient},
+	{name: KeyBackupKeep, defaultValue: "14"},
 	{name: KeyLogLevel, defaultValue: "info"},
 	{name: KeyLogFormat, defaultValue: "text"},
 	{name: KeyDevMySQLRootPassword, secret: true},
@@ -97,7 +103,7 @@ var allKeys []keySpec = []keySpec{
 // commandKeys lists the settings each command uses (shown in its summary).
 var commandKeys map[Command][]string = map[Command][]string{
 	CommandServe: {
-		KeyBaseURL, KeyListenAddr, KeyWebhookListenAddr, KeyTrustedProxies,
+		KeyBaseURL, KeyListenAddr, KeyWebhookListenAddr, KeyTrustedProxies, KeyTLSCertFile, KeyTLSKeyFile,
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
 		KeyMasterKey, KeySitesRoot, KeyGitCAFile,
 		KeyUploadMaxFileMB, KeyUploadMaxTotalMB, KeyUploadMaxFiles, KeyUploadMinFreeMB,
@@ -127,8 +133,13 @@ var commandKeys map[Command][]string = map[Command][]string{
 	},
 	CommandBackup: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
-		KeyDataRoot, KeyBackupDir, KeyBackupAgeRecipient, KeyLogLevel, KeyLogFormat,
+		KeyMasterKey, KeyDataRoot, KeyBackupDir, KeyBackupAgeRecipient, KeyBackupKeep, KeyLogLevel, KeyLogFormat,
 	},
+	CommandRestore: {
+		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS, KeyDBTLSCAFile,
+		KeyMasterKey, KeyDataRoot, KeyLogLevel, KeyLogFormat,
+	},
+	CommandBackupCheck: {KeyMasterKey, KeyLogLevel, KeyLogFormat},
 }
 
 // findKey returns the spec for a setting name.

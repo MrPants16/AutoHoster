@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"filippo.io/age"
 )
 
 // Command is a subcommand of the autohoster binary. Each command needs a
@@ -33,6 +35,8 @@ const (
 	CommandInviteCreate Command = "invite create"
 	CommandResetCreate  Command = "reset create"
 	CommandBackup       Command = "backup"
+	CommandRestore      Command = "restore"
+	CommandBackupCheck  Command = "backup check"
 )
 
 // TLSMode says how AutoHoster connects to MySQL.
@@ -64,10 +68,9 @@ const masterKeyBytes int = 32
 const minPasswordLength int = 16
 
 var (
-	dbNamePattern       *regexp.Regexp = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
-	dbUserPattern       *regexp.Regexp = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
-	dbHostPattern       *regexp.Regexp = regexp.MustCompile(`^[A-Za-z0-9.:\-\[\]]{1,253}$`)
-	ageRecipientPattern *regexp.Regexp = regexp.MustCompile(`^age1[02-9ac-hj-np-z]{58}$`)
+	dbNamePattern *regexp.Regexp = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	dbUserPattern *regexp.Regexp = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
+	dbHostPattern *regexp.Regexp = regexp.MustCompile(`^[A-Za-z0-9.:\-\[\]]{1,253}$`)
 )
 
 // Database holds the MySQL connection settings.
@@ -92,6 +95,10 @@ type Config struct {
 	ListenAddr        string
 	WebhookListenAddr string
 	TrustedProxies    []netip.Prefix
+	// TLSCertFile and TLSKeyFile make the dashboard serve HTTPS itself
+	// (both or neither).
+	TLSCertFile string
+	TLSKeyFile  string
 
 	Database Database
 
@@ -110,6 +117,8 @@ type Config struct {
 
 	BackupDir          string
 	BackupAgeRecipient string
+	// BackupKeep is how many backups are kept in BackupDir.
+	BackupKeep int
 
 	LogLevel  slog.Level
 	LogFormat LogFormat
@@ -280,6 +289,13 @@ func (c *Config) parse() []Problem {
 	add(KeyWebhookListenAddr, err)
 	c.TrustedProxies, err = parseTrustedProxies(c.values[KeyTrustedProxies])
 	add(KeyTrustedProxies, err)
+	c.TLSCertFile, err = parsePath(c.values[KeyTLSCertFile])
+	add(KeyTLSCertFile, err)
+	c.TLSKeyFile, err = parsePath(c.values[KeyTLSKeyFile])
+	add(KeyTLSKeyFile, err)
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		add(KeyTLSKeyFile, fmt.Errorf("set both %s and %s, or neither", KeyTLSCertFile, KeyTLSKeyFile))
+	}
 
 	c.Database.Host, err = parseMatch(c.values[KeyDBHost], dbHostPattern, "must be a host name or IP address")
 	add(KeyDBHost, err)
@@ -365,8 +381,10 @@ func (c *Config) parse() []Problem {
 
 	c.BackupDir, err = parsePath(c.values[KeyBackupDir])
 	add(KeyBackupDir, err)
-	c.BackupAgeRecipient, err = parseMatch(c.values[KeyBackupAgeRecipient], ageRecipientPattern, "must be an age public key (age1…)")
+	c.BackupAgeRecipient, err = parseAgeRecipient(c.values[KeyBackupAgeRecipient])
 	add(KeyBackupAgeRecipient, err)
+	c.BackupKeep, err = parseIntRange(c.values[KeyBackupKeep], 1, 365)
+	add(KeyBackupKeep, err)
 
 	c.LogLevel, err = parseLogLevel(c.values[KeyLogLevel])
 	add(KeyLogLevel, err)
@@ -397,7 +415,7 @@ func (c Config) Validate(command Command) ([]string, error) {
 			problems = append(problems, Problem{Key: key, Message: err.Error()})
 		}
 	}
-	var usesRuntimeDB bool = command != CommandMigrate && command != CommandAccountsSQL
+	var usesRuntimeDB bool = command != CommandMigrate && command != CommandAccountsSQL && command != CommandRestore && command != CommandBackupCheck
 
 	switch command {
 	case CommandServe:
@@ -409,6 +427,19 @@ func (c Config) Validate(command Command) ([]string, error) {
 		}
 		if listensOnAllInterfaces(c.ListenAddr) {
 			warnings = append(warnings, KeyListenAddr+" listens on every network interface; make sure the firewall only lets your LAN/VPN reach it")
+		}
+		for _, file := range [][2]string{{KeyTLSCertFile, c.TLSCertFile}, {KeyTLSKeyFile, c.TLSKeyFile}} {
+			if file[1] == "" {
+				continue
+			}
+			var err error = checkFile(file[1])
+			if err != nil {
+				problems = append(problems, Problem{Key: file[0], Message: err.Error()})
+			}
+		}
+		if c.TLSCertFile == "" && len(c.TrustedProxies) == 0 && !loopbackOnly(c.ListenAddr) {
+			warnings = append(warnings, "the dashboard serves plain HTTP on a network address: set "+KeyTLSCertFile+" and "+KeyTLSKeyFile+
+				", or put it behind your HTTPS reverse proxy and set "+KeyTrustedProxies)
 		}
 	case CommandExecutor:
 		require(KeyMasterKey, c.MasterKey.IsSet())
@@ -425,9 +456,16 @@ func (c Config) Validate(command Command) ([]string, error) {
 	case CommandInviteCreate, CommandResetCreate:
 		require(KeyBaseURL, c.BaseURL != "")
 	case CommandBackup:
+		require(KeyMasterKey, c.MasterKey.IsSet())
 		requireDir(KeyDataRoot, c.DataRoot)
 		requireDir(KeyBackupDir, c.BackupDir)
 		require(KeyBackupAgeRecipient, c.BackupAgeRecipient != "")
+	case CommandRestore:
+		require(KeyMasterKey, c.MasterKey.IsSet())
+		require(KeyDBMigratePassword, c.Database.MigratePassword.IsSet())
+		requireDir(KeyDataRoot, c.DataRoot)
+	case CommandBackupCheck:
+		require(KeyMasterKey, c.MasterKey.IsSet())
 	default:
 		return nil, fmt.Errorf("unknown command %q", command)
 	}
@@ -599,6 +637,24 @@ func parseTLSMode(raw string) (TLSMode, error) {
 		return mode, nil
 	}
 	return "", fmt.Errorf("must be %s, %s or %s", TLSVerify, TLSSkipVerify, TLSOff)
+}
+
+// parseAgeRecipient checks an age public key: post-quantum (age1pq1…,
+// what age-keygen 1.4 makes) or classic X25519 (age1…). Never a private key.
+func parseAgeRecipient(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(strings.ToUpper(raw), "AGE-SECRET-KEY-") {
+		return "", errors.New("is a private key; put only the public key (age1…) here and keep the private key off this server")
+	}
+	var recipients []age.Recipient
+	var err error
+	recipients, err = age.ParseRecipients(strings.NewReader(raw)) //nolint:staticcheck // classic keys stay accepted (Ubuntu 24.04 ships age 1.1.1); backups warn about them
+	if err != nil || len(recipients) != 1 || strings.ContainsAny(raw, "\n#") {
+		return "", errors.New("must be one age public key (age1pq1… or age1…)")
+	}
+	return raw, nil
 }
 
 // parseMasterKey decodes the base64 master key and checks its length.
@@ -797,6 +853,18 @@ func listensOnAllInterfaces(addr string) bool {
 	var ip netip.Addr
 	ip, err = netip.ParseAddr(host)
 	return err == nil && ip.IsUnspecified()
+}
+
+// loopbackOnly reports whether a listen address is reachable only from this
+// machine.
+func loopbackOnly(addr string) bool {
+	var host string
+	var err error
+	host, _, err = net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	return isLoopbackHost(host)
 }
 
 // isLoopbackHost reports whether a host name is this machine.

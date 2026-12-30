@@ -66,12 +66,13 @@ measures their size.
 
 ## 4. systemd: don't start without the share
 
-The AutoHoster units (`deploy/systemd/`, ROADMAP Step 15) start only once the share is
-mounted. Until then, add this to any unit you use for `serve` or `executor`:
+The AutoHoster units in [`deploy/systemd/`](../systemd/) start only once the share is
+mounted (`RequiresMountsFor=/mnt/nas/hosted /var/lib/autohoster/data`). If your
+paths differ, change them with an override, as [`deploy/README.md`](../README.md)
+shows:
 
-```ini
-[Unit]
-RequiresMountsFor=/mnt/nas/hosted /var/lib/autohoster/data
+```sh
+sudo systemctl edit autohoster-executor
 ```
 
 ## 5. Check

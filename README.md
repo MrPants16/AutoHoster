@@ -101,7 +101,7 @@ Details: [`PLANNING.md` §9](PLANNING.md#9-security).
 AutoHoster/
 ├── backend/            # Go module: cmd/autohoster, internal/* packages, tests
 │   └── ROUTES.md       # every HTTP route with inputs and responses
-├── deploy/             # systemd units, MySQL, storage and Docker setup guides, dev MySQL (compose)
+├── deploy/             # server guide (README), systemd units, firewall, MySQL, storage and Docker setup, dev MySQL
 ├── .env.example        # every setting; copy to .env
 ├── Makefile            # build, test, lint, vuln, dev database
 ├── PLANNING.md         # full design document
@@ -169,5 +169,8 @@ root contains the marker file `.autohoster-root`
 server). The executor needs Docker behind docker-socket-proxy
 ([`deploy/docker/README.md`](deploy/docker/README.md)). After changing a `.templ` file or a
 query, run `make generate` and commit the generated code.
+
+For the real server (firewall, TLS, systemd units, nightly encrypted backups and the
+restore procedure) follow [`deploy/README.md`](deploy/README.md).
 
 Run `make help` for every target and `./bin/autohoster help` for the commands.

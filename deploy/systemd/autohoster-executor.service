@@ -1,0 +1,58 @@
+# AutoHoster executor (ROADMAP Step 15): the only process with Docker
+# access, through the socket proxy on 127.0.0.1:2375 (deploy/docker). It
+# runs as the autohoster user, which is NOT in the docker group.
+# Paths that differ on your server go in an override
+# (sudo systemctl edit autohoster-executor), not in this file.
+
+[Unit]
+Description=AutoHoster executor (git, builds, containers)
+Documentation=https://github.com/mrpants16/autohoster/blob/main/deploy/README.md
+Wants=network-online.target
+After=network-online.target mysql.service docker.service
+RequiresMountsFor=/mnt/nas/hosted /var/lib/autohoster/data
+
+[Service]
+Type=exec
+User=autohoster
+Group=autohoster
+ExecStart=/usr/local/bin/autohoster --env-file /etc/autohoster/.env executor
+Restart=on-failure
+RestartSec=5s
+# A running job is given time to finish its step; the next start picks up
+# whatever was interrupted.
+TimeoutStopSec=90s
+
+# Git checkouts and uploads (NAS), and the sites' persistent data.
+ReadWritePaths=/mnt/nas/hosted /var/lib/autohoster/data
+UMask=0027
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

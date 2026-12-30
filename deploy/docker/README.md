@@ -13,12 +13,14 @@ Engine API v1.44). Check:
 docker version --format '{{.Server.Version}} (API {{.Server.APIVersion}})'
 ```
 
-Recommended in `/etc/docker/daemon.json` (then `sudo systemctl restart docker`):
+Copy [`daemon.json`](daemon.json) to `/etc/docker/daemon.json` (merge it if
+you already have one), then `sudo systemctl restart docker`:
 
 ```json
 {
   "userns-remap": "default",
   "no-new-privileges": true,
+  "icc": false,
   "live-restore": true,
   "log-driver": "json-file",
   "log-opts": { "max-size": "10m", "max-file": "3" }
@@ -26,8 +28,20 @@ Recommended in `/etc/docker/daemon.json` (then `sudo systemctl restart docker`):
 ```
 
 `userns-remap` makes root inside a container an unprivileged user on the
-host (ROADMAP Step 15). Set it **before** the first site is deployed: switching
-it later hides existing images and containers.
+host: a process that breaks out of a site's container is nobody on the
+server. Set it **before** the first site is deployed: switching it later
+hides existing images and containers (they stay on disk under
+`/var/lib/docker`, and come back if you switch it off again). Check:
+
+```sh
+docker info --format '{{.SecurityOptions}}'   # contains name=userns
+grep dockremap /etc/subuid                     # dockremap:231072:65536 (your numbers may differ)
+```
+
+Files a site writes to its data folder then belong to uid 231072 + the
+container's uid (e.g. 241073 for uid 10001) on the host. That is expected;
+`autohoster backup` reads them with `CAP_DAC_READ_SEARCH` and `restore`
+gives them their owners back.
 
 ## 2. Start docker-socket-proxy
 
@@ -62,8 +76,9 @@ docker pull nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015d
 sudo -u autohoster autohoster --env-file /etc/autohoster/.env executor
 ```
 
-It logs `connected to Docker` and then waits for jobs. systemd units come in
-ROADMAP Step 15. The `autohoster` user does **not** need to be in the
+It logs `connected to Docker` and then waits for jobs. In production
+the systemd unit in [`deploy/systemd/`](../systemd/) runs it the same way
+(see [`deploy/README.md`](../README.md)). The `autohoster` user does **not** need to be in the
 `docker` group (that group is root-equivalent); it only needs to reach
 `127.0.0.1:2375`.
 
@@ -73,7 +88,8 @@ ROADMAP Step 15. The `autohoster` user does **not** need to be in the
 |---|---|---|
 | Image | `site-<id>:<commit>` or `site-<id>:local-<time>` | newest 3 kept per site |
 | Container | `site-<id>` | `cap-drop ALL`, `no-new-privileges`, CPU/memory/PID limits from `.env`, read-only root (except Custom Dockerfile), runs as uid 10001 (nginx: 101) |
-| Network | `site-<id>-net` | one per site, no traffic between containers |
+| Network | `ahs-<id>` | one per site, no traffic between containers; its bridge interface has the same name, so the firewall (`deploy/firewall/`) matches every site with `ahs-*` |
+| Network | `autohoster-build` | the RUN steps of every build; bridge `ahs-build`, so builds get the same firewall rules as sites |
 | Bind mount | `AUTOHOSTER_DATA_ROOT/<id>` → `/data` | the site's persistent data |
 
 Everything carries the label `autohoster.managed=true`, so it can be listed with

@@ -1,0 +1,56 @@
+# AutoHoster backup (ROADMAP Step 15): an age-encrypted MySQL dump and a
+# copy of the sites' persistent data, written to AUTOHOSTER_BACKUP_DIR (a NAS
+# share). Started every night by autohoster-backup.timer; run it by hand with
+#   sudo systemctl start autohoster-backup && journalctl -u autohoster-backup
+# Paths that differ on your server go in an override
+# (sudo systemctl edit autohoster-backup), not in this file.
+
+[Unit]
+Description=AutoHoster backup (encrypted, to the NAS)
+Documentation=https://github.com/mrpants16/autohoster/blob/main/deploy/README.md
+Wants=network-online.target
+After=network-online.target mysql.service
+RequiresMountsFor=/var/lib/autohoster/data /mnt/nas/backup
+
+[Service]
+Type=oneshot
+User=autohoster
+Group=autohoster
+ExecStart=/usr/local/bin/autohoster --env-file /etc/autohoster/.env backup
+# Site files belong to the containers' (remapped) users and may be private
+# to them. CAP_DAC_READ_SEARCH lets the backup read them, and nothing more:
+# it can't write, change owners or reach other privileges.
+AmbientCapabilities=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+# The data is only read; only the backup folder is written.
+ReadWritePaths=/mnt/nas/backup
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM

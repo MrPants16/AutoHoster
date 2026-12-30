@@ -1,0 +1,56 @@
+# AutoHoster dashboard (ROADMAP Step 15). Has no Docker access.
+# Install: see deploy/README.md. Paths that differ on your server go in an
+# override (sudo systemctl edit autohoster-serve), not in this file.
+
+[Unit]
+Description=AutoHoster dashboard
+Documentation=https://github.com/mrpants16/autohoster/blob/main/deploy/README.md
+Wants=network-online.target
+After=network-online.target mysql.service
+# Never start (and write uploads to the local disk) without the NAS share.
+RequiresMountsFor=/mnt/nas/hosted
+
+[Service]
+Type=exec
+User=autohoster
+Group=autohoster
+ExecStart=/usr/local/bin/autohoster --env-file /etc/autohoster/.env serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+
+# Uploads write into the site folders; everything else is read-only.
+ReadWritePaths=/mnt/nas/hosted
+UMask=0027
+
+# Hardening: no privileges, no devices, no kernel or system changes.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

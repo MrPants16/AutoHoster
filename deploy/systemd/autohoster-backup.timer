@@ -1,0 +1,16 @@
+# Runs autohoster-backup.service every night. Enable with
+#   sudo systemctl enable --now autohoster-backup.timer
+# and see the next run with: systemctl list-timers autohoster-backup
+
+[Unit]
+Description=Nightly AutoHoster backup
+
+[Timer]
+# Before the NAS takes its own snapshots (change it to suit them).
+OnCalendar=*-*-* 02:47:00
+RandomizedDelaySec=20m
+# A night missed while the server was off runs at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

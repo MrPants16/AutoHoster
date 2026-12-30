@@ -1,0 +1,136 @@
+#!/usr/sbin/nft -f
+# AutoHoster host firewall (PLANNING.md §9.1, ROADMAP Step 15).
+#
+# What it does:
+#   1. Site and build containers (every bridge named "ahs-*") may reach the
+#      internet, and nothing on your side: not this server (dashboard,
+#      MySQL, the Docker socket proxy, SSH), not your LAN or NAS, not each
+#      other. Only DNS to the resolvers below is let through.
+#   2. New connections into a site container only come from your reverse
+#      proxy (site_clients).
+#   3. The dashboard port only answers your LAN/VPN (dashboard_clients);
+#      MySQL and the Docker API only answer this machine.
+#
+# It lives in its own table and never touches Docker's rules, ufw or
+# anything else. Each chain runs just before Docker's (priority -10) and
+# only ever drops: a packet it lets through still goes through Docker's
+# and your other rules. Nothing here can lock you out of SSH.
+#
+# Load:    sudo nft -f /etc/nftables.d/autohoster.nft   (reloading is safe)
+# Remove:  sudo nft delete table inet autohoster
+# Check:   deploy/firewall/verify.sh (see deploy/README.md)
+#
+# Edit the values in this first block for your network.
+
+# Your LAN and VPN ranges: may open the dashboard.
+define DASHBOARD_CLIENTS_V4 = { 192.168.1.0/24, 10.8.0.0/24 }
+# Your reverse proxy's addresses: the only ones that may open the sites'
+# ports. (A proxy on this same machine needs no entry.)
+define SITE_CLIENTS_V4 = { 192.168.1.10 }
+# The DNS servers Docker forwards the containers' lookups to (your router
+# or Pi-hole; see `resolvectl status`). DNS to them is the one way through
+# to your network.
+define DNS_SERVERS_V4 = { 192.168.1.1 }
+# AUTOHOSTER_LISTEN_ADDR's port, and the webhook port if you use one.
+define DASHBOARD_PORTS = { 8080 }
+# MySQL and the Docker socket proxy (deploy/docker/compose.yaml).
+define LOCAL_ONLY_PORTS = { 3306, 33060, 2375 }
+
+table inet autohoster
+delete table inet autohoster
+
+table inet autohoster {
+	# Addresses no container may reach: private, shared (CGNAT, Tailscale),
+	# loopback, link-local (cloud metadata), documentation, benchmark,
+	# multicast and reserved ranges. Add a NAS or other machine with a
+	# public address here.
+	set blocked_v4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+			172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16,
+			198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4
+		}
+	}
+	set blocked_v6 {
+		type ipv6_addr
+		flags interval
+		elements = {
+			::/127, ::ffff:0:0/96, 64:ff9b:1::/48, 100::/64, 2001:db8::/32,
+			fc00::/7, fe80::/10, ff00::/8
+		}
+	}
+	set dns_servers_v4 {
+		type ipv4_addr
+		flags interval
+		elements = $DNS_SERVERS_V4
+	}
+	set dns_servers_v6 {
+		type ipv6_addr
+		flags interval
+	}
+	set dashboard_clients_v4 {
+		type ipv4_addr
+		flags interval
+		elements = $DASHBOARD_CLIENTS_V4
+	}
+	# Empty: no IPv6 client may open the dashboard until you add one.
+	set dashboard_clients_v6 {
+		type ipv6_addr
+		flags interval
+	}
+	set site_clients_v4 {
+		type ipv4_addr
+		flags interval
+		elements = $SITE_CLIENTS_V4
+	}
+	set site_clients_v6 {
+		type ipv6_addr
+		flags interval
+	}
+
+	# Traffic to this machine.
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		iifname "ahs-*" jump from_containers_to_host
+		iifname "lo" return
+		tcp dport $LOCAL_ONLY_PORTS counter drop
+		tcp dport $DASHBOARD_PORTS ip saddr != @dashboard_clients_v4 counter drop
+		tcp dport $DASHBOARD_PORTS ip6 saddr != @dashboard_clients_v6 counter drop
+	}
+
+	# Containers may only answer what this machine started (health checks,
+	# log reads) and ask a resolver running here.
+	chain from_containers_to_host {
+		ct state established,related return
+		meta l4proto { tcp, udp } th dport 53 ip daddr @dns_servers_v4 return
+		meta l4proto { tcp, udp } th dport 53 ip6 daddr @dns_servers_v6 return
+		counter drop
+	}
+
+	# Traffic through this machine (to and from the containers).
+	chain forward {
+		type filter hook forward priority filter - 10; policy accept;
+		iifname "ahs-*" jump from_containers
+		oifname "ahs-*" jump to_containers
+	}
+
+	chain from_containers {
+		ct state established,related return
+		# Site to site, site to build and back: never.
+		oifname "ahs-*" counter drop
+		meta l4proto { tcp, udp } th dport 53 ip daddr @dns_servers_v4 return
+		meta l4proto { tcp, udp } th dport 53 ip6 daddr @dns_servers_v6 return
+		ip daddr @blocked_v4 counter drop
+		ip6 daddr @blocked_v6 counter drop
+		# Anything else is the internet: allowed (package installs, APIs).
+	}
+
+	chain to_containers {
+		ct state established,related return
+		ip saddr @site_clients_v4 return
+		ip6 saddr @site_clients_v6 return
+		counter drop
+	}
+}

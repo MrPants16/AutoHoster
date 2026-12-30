@@ -338,15 +338,31 @@ func (c *Client) Stats(ctx context.Context, id string) (Stats, error) {
 	return stats, nil
 }
 
+// bridgeNameOption names a bridge network's Linux interface.
+const bridgeNameOption string = "com.docker.network.bridge.name"
+
+// ErrNetworkMismatch means a network with the name exists but isn't the
+// one EnsureNetwork would create (another bridge interface name).
+var ErrNetworkMismatch error = errors.New("a Docker network with this name exists but has another bridge interface")
+
 // EnsureNetwork creates a bridge network with the labels unless one with
 // that name exists. Containers on it can reach the internet (for package
-// installs) but not each other's networks.
-func (c *Client) EnsureNetwork(ctx context.Context, name string, labels map[string]string) error {
+// installs) but not each other's networks. bridgeName names its Linux
+// interface (at most 15 characters), so the host firewall can tell site
+// traffic apart (deploy/firewall/autohoster.nft matches "ahs-*").
+func (c *Client) EnsureNetwork(ctx context.Context, name string, bridgeName string, labels map[string]string) error {
+	if len(bridgeName) == 0 || len(bridgeName) > 15 {
+		return fmt.Errorf("bridge interface name %q must be 1–15 characters", bridgeName)
+	}
 	var existing struct {
-		ID string `json:"Id"`
+		ID      string            `json:"Id"`
+		Options map[string]string `json:"Options"`
 	}
 	var err error = c.doJSON(ctx, http.MethodGet, "/networks/"+name, nil, nil, &existing)
 	if err == nil {
+		if existing.Options[bridgeNameOption] != bridgeName {
+			return fmt.Errorf("network %s: %w", name, ErrNetworkMismatch)
+		}
 		return nil
 	}
 	if !errors.Is(err, ErrNotFound) {
@@ -361,6 +377,7 @@ func (c *Client) EnsureNetwork(ctx context.Context, name string, labels map[stri
 			// No traffic between containers on the same network, and no
 			// access to other networks (Docker's default for user networks).
 			"com.docker.network.bridge.enable_icc": "false",
+			bridgeNameOption:                       bridgeName,
 		},
 	}
 	err = c.doJSON(ctx, http.MethodPost, "/networks/create", nil, body, nil)

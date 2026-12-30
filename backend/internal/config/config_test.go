@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 )
 
 // testMasterKey is a valid base64 32-byte key used only in tests.
@@ -37,6 +39,17 @@ func newTestFolders(t *testing.T) testFolders {
 	return folders
 }
 
+// testRecipient is a real post-quantum age public key (age1pq1…).
+var testRecipient string = func() string {
+	var identity *age.HybridIdentity
+	var err error
+	identity, err = age.GenerateHybridIdentity()
+	if err != nil {
+		panic(err)
+	}
+	return identity.Recipient().String()
+}()
+
 // validEnviron returns settings that pass Validate for every command.
 func validEnviron(folders testFolders) []string {
 	return []string{
@@ -47,7 +60,7 @@ func validEnviron(folders testFolders) []string {
 		KeySitesRoot + "=" + folders.sitesRoot,
 		KeyDataRoot + "=" + folders.dataRoot,
 		KeyBackupDir + "=" + folders.backupDir,
-		KeyBackupAgeRecipient + "=age1" + strings.Repeat("q", 58),
+		KeyBackupAgeRecipient + "=" + testRecipient,
 		"PATH=/usr/bin",
 	}
 }
@@ -199,7 +212,8 @@ func TestLoadInvalidValues(t *testing.T) {
 		KeyDataRoot:           "/var/lib/../lib/autohoster",
 		KeyDockerHost:         "http://127.0.0.1:2375",
 		KeyBackupDir:          "/",
-		KeyBackupAgeRecipient: "ssh-ed25519 AAAA",
+		KeyBackupAgeRecipient: "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+		KeyTLSKeyFile:         "/etc/autohoster/key.pem",
 		KeyLogLevel:           "verbose",
 		KeyLogFormat:          "xml",
 	}
@@ -310,7 +324,9 @@ func TestValidateRequiredSettings(t *testing.T) {
 		CommandAccountsSQL:  {KeyDBPassword, KeyDBMigratePassword},
 		CommandInviteCreate: {KeyBaseURL, KeyDBPassword},
 		CommandResetCreate:  {KeyBaseURL, KeyDBPassword},
-		CommandBackup:       {KeyDBPassword, KeyDataRoot, KeyBackupDir, KeyBackupAgeRecipient},
+		CommandBackup:       {KeyDBPassword, KeyMasterKey, KeyDataRoot, KeyBackupDir, KeyBackupAgeRecipient},
+		CommandRestore:      {KeyDBMigratePassword, KeyMasterKey, KeyDataRoot},
+		CommandBackupCheck:  {KeyMasterKey},
 	}
 	for command, wantKeys := range cases {
 		_, err = settings.Validate(command)

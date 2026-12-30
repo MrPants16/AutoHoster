@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
+
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/ports"
 )
@@ -29,6 +31,18 @@ func runCLI(ctx context.Context, environ []string, args ...string) runResult {
 
 // noEnvFile is the --env-file value that reads no file, so tests ignore any real .env.
 const noEnvFile string = ""
+
+// testRecipient makes a post-quantum age public key.
+func testRecipient(t *testing.T) string {
+	t.Helper()
+	var identity *age.HybridIdentity
+	var err error
+	identity, err = age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identity.Recipient().String()
+}
 
 // validEnviron returns settings that pass every command's checks.
 func validEnviron(t *testing.T) []string {
@@ -51,7 +65,7 @@ func validEnviron(t *testing.T) []string {
 		"AUTOHOSTER_SITES_ROOT=" + sitesRoot,
 		"AUTOHOSTER_DATA_ROOT=" + dataRoot,
 		"AUTOHOSTER_BACKUP_DIR=" + backupDir,
-		"AUTOHOSTER_BACKUP_AGE_RECIPIENT=age1" + strings.Repeat("q", 58),
+		"AUTOHOSTER_BACKUP_AGE_RECIPIENT=" + testRecipient(t),
 	}
 }
 
@@ -161,17 +175,74 @@ func TestAccountCommandsFailWithoutDatabase(t *testing.T) {
 	}
 }
 
-func TestNotBuiltYetCommandsFail(t *testing.T) {
-	var ctx context.Context = context.Background()
-	var cases [][]string = [][]string{
-		{"backup"},
+func TestBackupFailsWithoutDatabase(t *testing.T) {
+	// Port 1 is closed, so the connection is refused at once.
+	var environ []string = append(validEnviron(t), "AUTOHOSTER_DB_PORT=1", "AUTOHOSTER_DB_TLS=off")
+	var result runResult = runCLI(context.Background(), environ, "--env-file", noEnvFile, "backup")
+	if result.code != exitError || !strings.Contains(result.stderr, "connect to MySQL") {
+		t.Errorf("code %d, stderr %q", result.code, result.stderr)
 	}
-	for _, args := range cases {
-		var fullArgs []string = append([]string{"--env-file", noEnvFile}, args...)
-		var result runResult = runCLI(ctx, validEnviron(t), fullArgs...)
-		if result.code != exitError || !strings.Contains(result.stderr, "not built yet") {
-			t.Errorf("%v: code %d, stderr %q", args, result.code, result.stderr)
+}
+
+func TestBackupCheckAndRestoreArguments(t *testing.T) {
+	var cases []struct {
+		args []string
+		want string
+	} = []struct {
+		args []string
+		want string
+	}{
+		{[]string{"backup", "check"}, "--identity KEYFILE is required"},
+		{[]string{"backup", "check", "--identity", "key.txt"}, "exactly one backup folder"},
+		{[]string{"backup", "check", "--ignore-owners", "--identity", "key.txt", "dir"}, "flag provided but not defined"},
+		{[]string{"restore", "dir"}, "--identity KEYFILE is required"},
+		{[]string{"restore", "--identity", "key.txt", "a", "b"}, "exactly one backup folder"},
+		{[]string{"backup", "extra"}, "backup"},
+	}
+	for _, testCase := range cases {
+		var fullArgs []string = append([]string{"--env-file", noEnvFile}, testCase.args...)
+		var result runResult = runCLI(context.Background(), validEnviron(t), fullArgs...)
+		if result.code != exitUsage || !strings.Contains(result.stderr, testCase.want) {
+			t.Errorf("%v: code %d, stderr %q", testCase.args, result.code, result.stderr)
 		}
+	}
+}
+
+func TestBackupCheckNeedsTheRightKey(t *testing.T) {
+	var keyFile string = filepath.Join(t.TempDir(), "key.txt")
+	var identity *age.HybridIdentity
+	var err error
+	identity, err = age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = os.WriteFile(keyFile, []byte(identity.String()+"\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the master key is needed (it checks the manifest's signature).
+	var result runResult = runCLI(context.Background(), nil, "--env-file", "", "backup", "check", "--identity", keyFile, t.TempDir())
+	if result.code != exitConfig || !strings.Contains(result.stderr, "AUTOHOSTER_MASTER_KEY") {
+		t.Errorf("no master key: code %d, stderr %q", result.code, result.stderr)
+	}
+	var environ []string = []string{"AUTOHOSTER_MASTER_KEY=" + base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))}
+	result = runCLI(context.Background(), environ, "--env-file", "", "backup", "check", "--identity", keyFile, t.TempDir())
+	if result.code != exitError || !strings.Contains(result.stderr, "manifest.json") {
+		t.Errorf("empty folder: code %d, stderr %q", result.code, result.stderr)
+	}
+	result = runCLI(context.Background(), environ, "--env-file", "", "backup", "check", "--identity", filepath.Join(t.TempDir(), "missing"), t.TempDir())
+	if result.code != exitError || !strings.Contains(result.stderr, "key file") {
+		t.Errorf("missing key: code %d, stderr %q", result.code, result.stderr)
+	}
+}
+
+func TestRestoreNeedsRootForOwners(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs as root")
+	}
+	var result runResult = runCLI(context.Background(), validEnviron(t), "--env-file", noEnvFile, "restore", "--identity", "key.txt", t.TempDir())
+	if result.code != exitError || !strings.Contains(result.stderr, "needs root") {
+		t.Errorf("code %d, stderr %q", result.code, result.stderr)
 	}
 }
 

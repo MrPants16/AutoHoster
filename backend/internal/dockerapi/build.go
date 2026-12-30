@@ -23,6 +23,9 @@ type BuildOptions struct {
 	Memory     int64             // memory limit of build containers, bytes; 0 = none
 	CPUQuota   int64             // in 1/100000 CPU per 100 ms period; 0 = none
 	Pull       bool              // pull newer base images
+	// Network is the network the build's containers use (RUN steps);
+	// empty = Docker's default bridge.
+	Network string
 }
 
 // BuildError is a failed build: the error the build reported.
@@ -62,6 +65,9 @@ func (c *Client) Build(ctx context.Context, buildContext io.Reader, options Buil
 	query.Set("forcerm", "1")
 	if options.Pull {
 		query.Set("pull", "1")
+	}
+	if options.Network != "" {
+		query.Set("networkmode", options.Network)
 	}
 	if options.Memory > 0 {
 		query.Set("memory", fmt.Sprint(options.Memory))

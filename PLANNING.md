@@ -193,7 +193,14 @@ server's local disk**, not on the NAS and not in the git checkout:
   cover them on their own. A nightly job (`autohoster backup`, run by a systemd timer)
   copies them to a separate NAS share (e.g. `backups/autohoster/`), encrypted with
   `age` before they leave the server. The NAS then snapshots that share too.
-- Restore procedure to be written and tested once Phase 1 works.
+- One backup = one folder `autohoster-<UTC time>/` with `database.sql.gz.age`,
+  `data.tar.gz.age` and `manifest.json` (sizes, SHA-256, schema version); the newest
+  `AUTOHOSTER_BACKUP_KEEP` (default 14) are kept. The age private key and a copy of
+  `.env` (with the master key) are kept offline, together.
+- `autohoster restore` only goes into an empty database and data folder. Images and
+  containers come back by deploying (or rebuilding) each site once. Written procedure:
+  [`deploy/README.md` §9](deploy/README.md#9-restore), to be tested once on a spare
+  machine/VM.
 
 ---
 
@@ -1072,10 +1079,12 @@ equivalent to root on the host, so it is treated as a high-value target.
 - If behind a reverse proxy: `X-Forwarded-For` is trusted **only** from the IPs listed
   in `AUTOHOSTER_TRUSTED_PROXIES`; otherwise rate limiting and the audit log could be
   fooled with a forged client IP.
-- Host firewall (nftables/ufw) on the AutoHoster machine: the site port range accepts
+- Host firewall (nftables) on the AutoHoster machine: the site ports accept new
   connections only from the owner's reverse proxy; dashboard port only from LAN/VPN;
-  MySQL not reachable from outside. Docker bypasses ufw for published ports, so site
-  containers publish on `127.0.0.1` or rules go in Docker's `DOCKER-USER` chain.
+  MySQL and the Docker API only from the machine itself. Docker bypasses ufw for
+  published ports, so the rules live in their own table `inet autohoster`
+  ([`deploy/firewall/autohoster.nft`](deploy/firewall/autohoster.nft)), which runs just
+  before Docker's chains and only drops (Step 15).
 
 ### 9.2 Authentication & sessions
 - argon2id password hashing (64 MiB memory, 3 iterations, 4 threads, 16-byte salt),
@@ -1215,10 +1224,12 @@ Custom Dockerfiles) on the AutoHoster machine. So, on top of §4.5 and §9.6:
   for extra kernel isolation.
 - Containers **never mount the NAS**. A build only gets its own site folder as build
   context, so one user's build can't read another user's files.
-- **Egress firewall** (`DOCKER-USER` chain): site containers can't reach the AutoHoster
-  dashboard, MySQL, the Docker socket proxy, the NAS, or other sites' internal ports.
-  Outbound internet is allowed (needed for `pip`/`npm` installs) and can be limited
-  per site later.
+- **Egress firewall** (nftables table `inet autohoster`, Step 15): site and build
+  containers can't reach the AutoHoster machine (dashboard, MySQL, the Docker socket
+  proxy, SSH), the NAS or LAN, or other sites. Every site network's bridge is named
+  `ahs-<id>` and the build network's `ahs-build`, so the rules match them all.
+  Outbound internet and DNS to the owner's resolvers are allowed (needed for
+  `pip`/`npm` installs) and can be limited per site later.
 - **Resource limits set by the admin**, not the user: default per-site CPU / memory /
   PID limits and max sites per user. Users can't raise them.
 - **Docker Compose is admin-only** (or strictly validated): a compose file could ask for
@@ -1250,14 +1261,14 @@ The detailed build order for these phases, with a "Done when" check per step, is
       sites only, reset link, disable / enable, delete with delete-or-transfer
 - [x] MySQL accounts: separate migrate and runtime accounts, per-table grants
       (`admins` read-only, `audit_log` append-only), admins undeletable via foreign key
-- [ ] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
+- [x] Multi-user isolation: userns-remap, container egress firewall, admin-set limits (§9.10)
 - [x] Admin tools on user profile: per-site usage + Start / Stop / Restart, Block new
       sites; delete account → sites stopped and moved to **Archived sites** (files kept),
       transfer archived sites to another account (§4.5) — usage, Start / Stop / Restart
       and Block new sites (Step 13), deletion, archive and transfer (Step 14)
 - [x] Persistent data folder per site on the server, mounted at `/data`, size shown (§3.1)
-- [ ] `autohoster backup` + systemd timer: encrypted MySQL dump and persistent data to
-      a NAS share (§3.2)
+- [x] `autohoster backup` + systemd timer: encrypted MySQL dump and persistent data to
+      a NAS share, `autohoster restore` and the written restore procedure (§3.2)
 - [x] Settings page (admins): port range stored in MySQL
 - [x] "Host a new site" form: optional repo URL, project name, folder name, optional port,
       site type dropdown with per-type settings; live + server-side checks, confirm step,

@@ -1,0 +1,34 @@
+# Loads AutoHoster's firewall table (deploy/firewall/autohoster.nft) at boot,
+# before Docker starts, so no site container ever runs without it. It only
+# adds or replaces its own table, inet autohoster: unlike reloading
+# nftables.service (whose /etc/nftables.conf usually starts with
+# "flush ruleset"), it never removes Docker's or anyone else's rules.
+#
+#   sudo install -m 0644 deploy/firewall/autohoster.nft /etc/autohoster/autohoster.nft
+#   sudo systemctl enable --now autohoster-firewall
+#   sudo systemctl reload autohoster-firewall     # after editing the file
+
+[Unit]
+Description=AutoHoster firewall (nftables table inet autohoster)
+Documentation=https://github.com/mrpants16/autohoster/blob/main/deploy/README.md
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target docker.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/autohoster/autohoster.nft
+ExecReload=/usr/sbin/nft -f /etc/autohoster/autohoster.nft
+ExecStop=/usr/sbin/nft delete table inet autohoster
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+
+[Install]
+WantedBy=sysinit.target
+RequiredBy=docker.service

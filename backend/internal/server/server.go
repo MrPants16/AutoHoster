@@ -63,6 +63,9 @@ type Options struct {
 	BaseURL string
 	// TrustedProxies may set X-Forwarded-For.
 	TrustedProxies []netip.Prefix
+	// TLSCertFile and TLSKeyFile make Run serve HTTPS (both or neither).
+	TLSCertFile string
+	TLSKeyFile  string
 	// CSRFKey is the 32-byte key for CSRF tokens (derived from the master key).
 	CSRFKey []byte
 	// DB is checked by /healthz.
@@ -413,6 +416,15 @@ func (s *Server) Run(ctx context.Context, listenAddr string, webhookAddr string)
 		names = append(names, "webhook")
 	}
 
+	var reloader *certReloader
+	if s.options.TLSCertFile != "" {
+		var err error
+		reloader, err = newCertReloader(s.options.TLSCertFile, s.options.TLSKeyFile, s.logger)
+		if err != nil {
+			return err
+		}
+	}
+
 	var listenConfig net.ListenConfig
 	for index, address := range addresses {
 		var listener net.Listener
@@ -425,13 +437,23 @@ func (s *Server) Run(ctx context.Context, listenAddr string, webhookAddr string)
 			return fmt.Errorf("listen on %s (%s): %w", address, names[index], err)
 		}
 		listeners = append(listeners, listener)
-		servers = append(servers, s.newHTTPServer(ctx, handlers[index]))
+		var httpServer *http.Server = s.newHTTPServer(ctx, handlers[index])
+		if reloader != nil {
+			httpServer.TLSConfig = reloader.tlsConfig()
+		}
+		servers = append(servers, httpServer)
 	}
 
 	var errs chan error = make(chan error, len(servers))
 	for index, httpServer := range servers {
-		s.logger.Info("listening", slog.String("listener", names[index]), slog.String("address", listeners[index].Addr().String()))
+		s.logger.Info("listening", slog.String("listener", names[index]), slog.String("address", listeners[index].Addr().String()),
+			slog.Bool("tls", reloader != nil))
 		go func(httpServer *http.Server, listener net.Listener) {
+			if httpServer.TLSConfig != nil {
+				// The certificate comes from TLSConfig.GetCertificate.
+				errs <- httpServer.ServeTLS(listener, "", "")
+				return
+			}
 			errs <- httpServer.Serve(listener)
 		}(httpServer, listeners[index])
 	}

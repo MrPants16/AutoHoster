@@ -480,12 +480,13 @@ func TestEverySiteTypeDeploys(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(dataPath, "visits")); err != nil || len(content) == 0 { // #nosec G304 -- test path
 		t.Errorf("/data not written: %q %v", content, err)
 	}
-	checkIsolation(t, siteruntime.ContainerName(gunicornID))
+	checkIsolation(t, gunicornID)
 }
 
 // checkIsolation reads the container's settings with the docker CLI.
-func checkIsolation(t *testing.T, name string) {
+func checkIsolation(t *testing.T, siteID uint64) {
 	t.Helper()
+	var name string = siteruntime.ContainerName(siteID)
 	var out []byte
 	var err error
 	out, err = exec.Command("docker", "inspect", "--format", // #nosec G204 -- fixed test command
@@ -494,7 +495,7 @@ func checkIsolation(t *testing.T, name string) {
 		t.Fatalf("docker inspect: %v %s", err, out)
 	}
 	var got string = strings.TrimSpace(string(out))
-	var want string = "[ALL] [no-new-privileges:true] true false 268435456 128 " + name + "-net 10001:10001"
+	var want string = "[ALL] [no-new-privileges:true] true false 268435456 128 " + siteruntime.NetworkName(siteID) + " 10001:10001"
 	if got != want {
 		t.Errorf("isolation of %s:\n got  %s\n want %s", name, got, want)
 	}
@@ -681,5 +682,44 @@ func TestRemoveArchivedSite(t *testing.T) {
 	}
 	if err = env.run(id, store.JobsActionRemove); err != nil {
 		t.Errorf("second remove: %v", err)
+	}
+}
+
+// TestSiteNetworksAndMissingImage: a site runs on its own ahs-<id> network
+// (bridge interface of the same name, matched by the firewall) and builds
+// on ahs-build; a site whose image is gone (after a restore from backup)
+// says so instead of a bare Docker error.
+func TestSiteNetworksAndMissingImage(t *testing.T) {
+	var env *deployEnv = newDeployEnv(t)
+	var id uint64
+	var port int
+	id, port = env.addSite(testSite{folder: "netted", siteType: sitetypes.Static, files: map[string]string{"index.html": "<p>hi</p>"}})
+	if err := env.run(id, store.JobsActionRebuild); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := get(t, port, "/"); status != http.StatusOK {
+		t.Fatalf("site not up: %d", status)
+	}
+	var ctx context.Context = context.Background()
+	if err := env.docker.EnsureNetwork(ctx, siteruntime.NetworkName(id), siteruntime.NetworkName(id), nil); err != nil {
+		t.Errorf("site network: %v", err)
+	}
+	if err := env.docker.EnsureNetwork(ctx, siteruntime.BuildNetwork, siteruntime.BuildBridge, nil); err != nil {
+		t.Errorf("build network: %v", err)
+	}
+	if _, err := os.Stat("/sys/class/net/" + siteruntime.NetworkName(id)); err != nil {
+		t.Errorf("no bridge interface %s on the host: %v", siteruntime.NetworkName(id), err)
+	}
+
+	var other uint64
+	other, _ = env.addSite(testSite{folder: "restored", siteType: sitetypes.Static, files: map[string]string{"index.html": "x"}})
+	var _, err = env.runtime.Exec(`INSERT INTO deployments (site_id, trigger_type, status, artifact_ref, created_at)
+		VALUES (?, 'manual', 'healthy', ?, NOW(6))`, other, siteruntime.ImageRepo(other)+":0123456789ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = env.run(other, store.JobsActionStart)
+	if err == nil || !executor.IsPermanent(err) || !strings.Contains(err.Error(), "image isn't on this server") {
+		t.Errorf("start without the image: %v", err)
 	}
 }

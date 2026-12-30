@@ -35,7 +35,9 @@ type Limits struct {
 
 // fingerprint changes when the limits change, so containers are recreated.
 func (l Limits) fingerprint() string {
-	return fmt.Sprintf("m%d-c%d-p%d", l.MemoryBytes, l.NanoCPUs, l.Pids)
+	// n2: the container is on its ahs-<id> network; containers from before
+	// (on site-<id>-net) are recreated at their next start.
+	return fmt.Sprintf("m%d-c%d-p%d-n2", l.MemoryBytes, l.NanoCPUs, l.Pids)
 }
 
 // Site is what the docker adapter needs to run a site.
@@ -53,8 +55,23 @@ func ContainerName(siteID uint64) string { return "site-" + strconv.FormatUint(s
 // previousName holds the old container during a deploy.
 func previousName(siteID uint64) string { return ContainerName(siteID) + "-previous" }
 
-// NetworkName is the site's own network.
-func NetworkName(siteID uint64) string { return ContainerName(siteID) + "-net" }
+// NetworkName is the site's own network. Its bridge interface has the same
+// name, so the host firewall can match every site's traffic with "ahs-*"
+// (AutoHoster site). Interface names have at most 15 characters, which
+// leaves 11 digits for the id.
+func NetworkName(siteID uint64) string { return "ahs-" + strconv.FormatUint(siteID, 10) }
+
+// legacyNetworkName is the site network of AutoHoster before Step 15; it is
+// removed once the site runs on its new network.
+func legacyNetworkName(siteID uint64) string { return ContainerName(siteID) + "-net" }
+
+// Build network: the network of image builds' RUN steps. Its bridge is
+// also "ahs-…", so builds get the same firewall rules as sites (internet
+// yes, your LAN, NAS, MySQL and the dashboard no).
+const (
+	BuildNetwork string = "autohoster-build"
+	BuildBridge  string = "ahs-build"
+)
 
 // ImageRepo is the image name of a site; tags are the commit or a time.
 func ImageRepo(siteID uint64) string { return ContainerName(siteID) }
@@ -101,11 +118,16 @@ func (d *Docker) Build(ctx context.Context, siteID uint64, tag string, dockerfil
 		writer.CloseWithError(writeContext(writer))
 	}()
 	defer func() { _ = reader.Close() }()
+	var err error = d.client.EnsureNetwork(ctx, BuildNetwork, BuildBridge, map[string]string{LabelManaged: "true"})
+	if err != nil {
+		return "", fmt.Errorf("create the build network: %w", err)
+	}
 	return d.client.Build(ctx, reader, dockerapi.BuildOptions{
 		Tag:        tag,
 		Dockerfile: dockerfile,
 		Labels:     siteLabels(siteID),
 		Memory:     d.limits.BuildMemoryBytes,
+		Network:    BuildNetwork,
 	}, logs)
 }
 
@@ -149,7 +171,7 @@ func (d *Docker) containerConfig(site Site, image string) dockerapi.ContainerCon
 // doesn't, the old one is put back. Phase 1 has a short downtime while
 // they swap; Phase 3 adds blue-green through the port proxy.
 func (d *Docker) Replace(ctx context.Context, site Site, image string, healthy func(context.Context) error) (string, error) {
-	var err error = d.client.EnsureNetwork(ctx, NetworkName(site.ID), siteLabels(site.ID))
+	var err error = d.client.EnsureNetwork(ctx, NetworkName(site.ID), NetworkName(site.ID), siteLabels(site.ID))
 	if err != nil {
 		return "", fmt.Errorf("create the site's network: %w", err)
 	}
@@ -210,6 +232,8 @@ func (d *Docker) Replace(ctx context.Context, site Site, image string, healthy f
 	if hadOld {
 		_ = d.client.RemoveContainer(ctx, previous)
 	}
+	// Gone once no container uses it (a no-op for sites made after Step 15).
+	_ = d.client.RemoveNetwork(ctx, legacyNetworkName(site.ID))
 	return id, nil
 }
 
@@ -250,6 +274,10 @@ func (d *Docker) Remove(ctx context.Context, siteID uint64) error {
 		return err
 	}
 	err = d.client.RemoveContainer(ctx, previousName(siteID))
+	if err != nil {
+		return err
+	}
+	err = d.client.RemoveNetwork(ctx, legacyNetworkName(siteID))
 	if err != nil {
 		return err
 	}

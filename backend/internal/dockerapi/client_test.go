@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -162,5 +163,58 @@ func TestNewRejectsOtherSchemes(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s accepted", host)
 		}
+	}
+}
+
+func TestEnsureNetworkNamesTheBridge(t *testing.T) {
+	var created map[string]any
+	var buildQuery string
+	var server *httptest.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /" + APIVersion + "/networks/ahs-7":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"network ahs-7 not found"}`)
+		case "GET /" + APIVersion + "/networks/ahs-8":
+			_, _ = io.WriteString(w, `{"Id":"x","Options":{"com.docker.network.bridge.name":"ahs-8"}}`)
+		case "GET /" + APIVersion + "/networks/ahs-9":
+			_, _ = io.WriteString(w, `{"Id":"y","Options":{}}`)
+		case "POST /" + APIVersion + "/networks/create":
+			_ = json.NewDecoder(r.Body).Decode(&created)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"Id":"z"}`)
+		case "POST /" + APIVersion + "/build":
+			buildQuery = r.URL.RawQuery
+			_, _ = io.WriteString(w, `{"aux":{"ID":"sha256:abc"}}`+"\n")
+		}
+	}))
+	defer server.Close()
+	var client *Client
+	var err error
+	client, err = New("tcp://" + strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctx context.Context = context.Background()
+	err = client.EnsureNetwork(ctx, "ahs-7", "ahs-7", map[string]string{"a": "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var options map[string]any
+	options, _ = created["Options"].(map[string]any)
+	if options["com.docker.network.bridge.name"] != "ahs-7" || options["com.docker.network.bridge.enable_icc"] != "false" {
+		t.Errorf("created with options %v", options)
+	}
+	if client.EnsureNetwork(ctx, "ahs-8", "ahs-8", nil) != nil {
+		t.Error("an existing network with the right bridge was refused")
+	}
+	if !errors.Is(client.EnsureNetwork(ctx, "ahs-9", "ahs-9", nil), ErrNetworkMismatch) {
+		t.Error("a network with another bridge was accepted")
+	}
+	if client.EnsureNetwork(ctx, "x", "a-very-long-bridge", nil) == nil {
+		t.Error("a bridge name over 15 characters was accepted")
+	}
+	_, err = client.Build(ctx, strings.NewReader(""), BuildOptions{Tag: "site-1:x", Dockerfile: "Dockerfile", Network: "autohoster-build"}, io.Discard)
+	if err != nil || !strings.Contains(buildQuery, "networkmode=autohoster-build") {
+		t.Errorf("build query %q (%v)", buildQuery, err)
 	}
 }

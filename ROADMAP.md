@@ -414,20 +414,61 @@ Also decided here:
 (`TestDeleteAccountArchivesAndTransfer`, `TestArchiveKeepsFilesAndTransferredSiteStarts`
 against real containers)
 
-### Step 15 — Server hardening & backups
+### Step 15 — Server hardening & backups ✔ (two checks on your server left)
 **Goal:** the real server is locked down and backed up. (§9.1, §9.10, §3.2)
+Guide: [`deploy/README.md`](deploy/README.md)
 
-- [ ] Docker `userns-remap`
-- [ ] Egress firewall in `DOCKER-USER`: site containers can't reach the dashboard,
-      MySQL, the socket proxy or the NAS
-- [ ] Host firewall: site ports only from your reverse proxy, dashboard only from LAN/VPN
-- [ ] Dashboard TLS (own certificate or behind your proxy with trusted proxies set)
-- [ ] systemd units in `deploy/systemd/` (serve, executor, backup timer)
-- [ ] `autohoster backup`: `age`-encrypted MySQL dump + persistent data copy to a NAS share
-- [ ] Written restore procedure, tested once on a spare machine/VM
+- [x] Docker `userns-remap`: [`deploy/docker/daemon.json`](deploy/docker/daemon.json)
+      (with `no-new-privileges`, `icc: false`, log limits) and how to check it
+- [x] Egress firewall: site **and build** containers can't reach the dashboard,
+      MySQL, the socket proxy, SSH, the NAS/LAN or each other; the internet and DNS to
+      your resolvers still work. Sites run on `ahs-<id>` networks and builds on
+      `autohoster-build`, whose bridge interfaces are named `ahs-…`, so one rule set
+      ([`deploy/firewall/autohoster.nft`](deploy/firewall/autohoster.nft)) matches them all
+- [x] Host firewall: site ports only from your reverse proxy, dashboard only from
+      LAN/VPN, MySQL and the Docker API only from this machine
+- [x] Dashboard TLS: `AUTOHOSTER_TLS_CERT_FILE` / `AUTOHOSTER_TLS_KEY_FILE` (TLS 1.2+,
+      renewed certificate picked up without a restart), or behind your proxy with
+      `AUTOHOSTER_TRUSTED_PROXIES`; `serve` warns about plain HTTP on a network address
+- [x] systemd units in `deploy/systemd/`: serve, executor, backup + timer, and the
+      firewall (loaded before Docker); hardened, checked with `systemd-analyze verify`
+- [x] `autohoster backup`: consistent MySQL dump + persistent data (owners, modes,
+      links), each gzip + `age` to a public key, manifest with SHA-256, written under a
+      hidden name and renamed when complete, `AUTOHOSTER_BACKUP_KEEP` newest kept.
+      `autohoster backup check` reads a backup with the key without changing anything
+- [x] `autohoster restore`: only into an empty database and data folder; checksums,
+      decrypt, load, newer migrations and grants. Written procedure in
+      [`deploy/README.md` §9](deploy/README.md#9-restore)
+- [ ] **You:** test the restore once on a spare machine/VM (procedure §9, fill in the
+      table at its end)
+- [ ] **You:** run `deploy/firewall/verify.sh` on the real server with your dashboard,
+      NAS and router addresses
+
+Also decided here:
+- **A separate nftables table instead of `DOCKER-USER`:** it only drops, runs just
+  before Docker's chains, survives Docker restarts, works with Docker's newer
+  nftables backend (which has no `DOCKER-USER`) and can't lock you out of SSH.
+- **Database dump in Go, not `mysqldump`:** one consistent snapshot with the runtime
+  account (it may read every table), every string as a hex literal (no quoting bugs,
+  no value can end a statement), so the server needs no MySQL client tools.
+- **Backups are signed:** age keeps them secret, but the public key isn't, so anyone
+  who can write to the NAS could make a backup of their own. `manifest.json` carries an
+  HMAC with a key derived from `AUTOHOSTER_MASTER_KEY`; `restore` and `backup check`
+  refuse backups it doesn't match.
+- **Post-quantum age keys** (`age1pq1…`, age 1.4's default) are recommended for
+  backups kept for years; classic `age1…` keys still work and log a warning.
+- **The master key is never in a backup:** it is kept with the backup key and a copy
+  of `.env`, offline. Images and containers aren't backed up either: after a restore,
+  each site is deployed (or rebuilt) once, and Start says so until then.
+- **The backup reads site data with `CAP_DAC_READ_SEARCH` only** (files belong to the
+  containers' remapped users); the restore runs as root to give them back their owners.
 
 **Done when:** a restore from backup brings back accounts, sites and data; firewall
-rules are verified from inside a test container.
+rules are verified from inside a test container. ✔ in tests, your server left:
+`TestBackupAndRestore` backs up a real database and data folder and restores them
+into new ones (same tables, rows, AUTO_INCREMENT counters, file owners, modes and
+links; the runtime login works). `deploy/firewall/verify.sh` passed from a container
+with the rules loaded (and caught every leak without them).
 
 ### Step 16 — Security review & first release
 **Goal:** v0.1.0 that you can trust.

@@ -505,6 +505,11 @@ func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) er
 		settle, cancel = context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		p.settleStatus(settle, s.row.ID)
+		if errors.Is(err, dockerapi.ErrNotFound) && strings.Contains(strings.ToLower(err.Error()), "no such image") {
+			// After a restore from backup (images aren't backed up) or a
+			// manual docker image prune.
+			return Permanent(errors.New("the site's image isn't on this server (restored from a backup, or removed); deploy or rebuild the site"))
+		}
 		var apiErr *dockerapi.APIError
 		if errors.As(err, &apiErr) || strings.Contains(err.Error(), "health check") || strings.Contains(err.Error(), "stopped right after") {
 			return Permanent(err)

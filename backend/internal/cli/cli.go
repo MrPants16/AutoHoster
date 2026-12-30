@@ -15,8 +15,11 @@ import (
 	"time"
 	"unicode"
 
+	"filippo.io/age"
+
 	"github.com/mrpants16/autohoster/backend/internal/accounts"
 	"github.com/mrpants16/autohoster/backend/internal/audit"
+	"github.com/mrpants16/autohoster/backend/internal/backup"
 	"github.com/mrpants16/autohoster/backend/internal/config"
 	"github.com/mrpants16/autohoster/backend/internal/db"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
@@ -76,7 +79,11 @@ Commands:
   reset create    Create a reset link for an account, admins included
                   (--username NAME [--expires 24h]); its password, 2FA and
                   sessions stop working at once
-  backup          Write an encrypted backup
+  backup          Write an encrypted backup to AUTOHOSTER_BACKUP_DIR
+  backup check    Check a backup can be restored, without changing anything
+                  (--identity KEYFILE FOLDER; needs only AUTOHOSTER_MASTER_KEY)
+  restore         Restore a backup into an empty database and data folder
+                  (--identity KEYFILE [--ignore-owners] FOLDER)
   version         Print the version
   help            Show this help
 
@@ -137,7 +144,9 @@ func Run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer,
 	case "reset":
 		return application.runReset(ctx, commandArgs)
 	case "backup":
-		return application.runBackup(commandArgs)
+		return application.runBackup(ctx, commandArgs)
+	case "restore":
+		return application.runRestore(ctx, commandArgs)
 	case "version":
 		_, _ = fmt.Fprintf(stdout, "autohoster %s (%s, %s/%s)\n", version, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return exitOK
@@ -262,6 +271,8 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 	dashboard, err = server.New(server.Options{
 		BaseURL:        settings.BaseURL,
 		TrustedProxies: settings.TrustedProxies,
+		TLSCertFile:    settings.TLSCertFile,
+		TLSKeyFile:     settings.TLSKeyFile,
 		CSRFKey:        csrfKey,
 		DB:             database,
 		SitesRoot:      settings.SitesRoot,
@@ -564,26 +575,262 @@ func (a *app) runReset(ctx context.Context, args []string) int {
 	return exitOK
 }
 
-// runBackup writes an encrypted backup (ROADMAP Step 15).
-func (a *app) runBackup(args []string) int {
+// runBackup writes an encrypted backup (ROADMAP Step 15), or checks one
+// with "backup check".
+func (a *app) runBackup(ctx context.Context, args []string) int {
+	if len(args) > 0 && args[0] == "check" {
+		return a.runBackupCheck(args[1:])
+	}
 	if !a.parseNoFlags("backup", args) {
 		return exitUsage
 	}
-	return a.notBuiltYet(config.CommandBackup, "backups", 15)
-}
-
-// notBuiltYet checks the settings for a one-shot command that does nothing
-// yet, then fails so no script mistakes it for success.
-func (a *app) notBuiltYet(command config.Command, feature string, step int) int {
+	var settings config.Config
 	var logger *slog.Logger
 	var code int
 	var ok bool
-	_, logger, code, ok = a.loadConfig(command)
+	settings, logger, code, ok = a.loadConfig(config.CommandBackup)
 	if !ok {
 		return code
 	}
-	logger.Error(fmt.Sprintf("%s are not built yet (ROADMAP Step %d); nothing was changed", feature, step))
-	return exitError
+	var database *sql.DB
+	var err error
+	database, err = db.Open(ctx, settings.Database, db.AccountRuntime)
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	defer func() { _ = database.Close() }()
+	var started time.Time = time.Now()
+	var result backup.Result
+	var macKey []byte
+	macKey, ok = manifestKey(settings, logger)
+	if !ok {
+		return exitError
+	}
+	result, err = backup.Run(ctx, backup.Options{
+		DB:        database,
+		DataRoot:  settings.DataRoot,
+		Dir:       settings.BackupDir,
+		Recipient: settings.BackupAgeRecipient,
+		MACKey:    macKey,
+		Keep:      settings.BackupKeep,
+		Logger:    logger,
+	})
+	if err != nil {
+		logger.Error("backup failed; nothing was written", slog.Any("error", err))
+		return exitError
+	}
+	if !result.Manifest.PostQuantum {
+		logger.Warn(backupKeyWarning)
+	}
+	if result.Manifest.Data.Skipped > 0 {
+		logger.Warn("some entries were skipped (sockets, pipes, devices, files that changed while read, or folders that aren't a site's)",
+			slog.Int("skipped", result.Manifest.Data.Skipped))
+	}
+	logger.Info("backup written",
+		slog.String("path", result.Path),
+		slog.Int64("schemaVersion", result.Manifest.SchemaVersion),
+		slog.Int64("databaseBytes", result.Manifest.Files[backup.DatabaseFile].Bytes),
+		slog.Int64("dataBytes", result.Manifest.Files[backup.DataFile].Bytes),
+		slog.Int("sites", result.Manifest.Data.Sites),
+		slog.Int("files", result.Manifest.Data.Files),
+		slog.Int("removedOld", len(result.Removed)),
+		slog.Duration("took", time.Since(started).Round(time.Millisecond)))
+	return exitOK
+}
+
+// backupKeyWarning is logged when backups use a classic age key.
+const backupKeyWarning string = "the backup key is a classic X25519 key: a future quantum computer could decrypt backups kept until then. " +
+	"Make a post-quantum key pair with age-keygen (age 1.4 or newer; the public key starts with age1pq1) and put it in " + config.KeyBackupAgeRecipient
+
+// manifestKey derives the key that signs backup manifests.
+func manifestKey(settings config.Config, logger *slog.Logger) ([]byte, bool) {
+	var key []byte
+	var err error
+	key, err = secrets.DeriveKey(settings.MasterKey.Reveal(), backup.MACPurpose)
+	if err != nil {
+		logger.Error(err.Error())
+		return nil, false
+	}
+	return key, true
+}
+
+// backupArgs parses --identity KEYFILE [extra flags] FOLDER.
+type backupArgs struct {
+	identityFile string
+	ignoreOwners bool
+	folder       string
+}
+
+// parseBackupArgs parses the flags of "backup check" and "restore".
+func (a *app) parseBackupArgs(name string, args []string, allowIgnoreOwners bool) (backupArgs, bool) {
+	var parsed backupArgs
+	var flags *flag.FlagSet = flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&parsed.identityFile, "identity", "", "age private key file")
+	if allowIgnoreOwners {
+		flags.BoolVar(&parsed.ignoreOwners, "ignore-owners", false, "restore files as the current user")
+	}
+	var err error = flags.Parse(args)
+	if err != nil {
+		a.usageError(name + ": " + err.Error())
+		return parsed, false
+	}
+	if parsed.identityFile == "" {
+		a.usageError(name + ": --identity KEYFILE is required (the age private key that matches AUTOHOSTER_BACKUP_AGE_RECIPIENT)")
+		return parsed, false
+	}
+	if flags.NArg() != 1 {
+		a.usageError(name + ": give exactly one backup folder")
+		return parsed, false
+	}
+	parsed.folder = flags.Arg(0)
+	return parsed, true
+}
+
+// readIdentities reads an age private key file.
+func readIdentities(path string) ([]age.Identity, error) {
+	var file *os.File
+	var err error
+	file, err = os.Open(path) // #nosec G304 -- the key file named by the admin
+	if err != nil {
+		return nil, fmt.Errorf("open the key file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	var identities []age.Identity
+	identities, err = age.ParseIdentities(file)
+	if err != nil {
+		return nil, fmt.Errorf("read the key file: %w", err)
+	}
+	return identities, nil
+}
+
+// runBackupCheck decrypts and reads a backup without writing anything.
+func (a *app) runBackupCheck(args []string) int {
+	var parsed backupArgs
+	var ok bool
+	parsed, ok = a.parseBackupArgs("backup check", args, false)
+	if !ok {
+		return exitUsage
+	}
+	var settings config.Config
+	var logger *slog.Logger
+	var code int
+	settings, logger, code, ok = a.loadConfig(config.CommandBackupCheck)
+	if !ok {
+		return code
+	}
+	var macKey []byte
+	macKey, ok = manifestKey(settings, logger)
+	if !ok {
+		return exitError
+	}
+	var identities []age.Identity
+	var err error
+	identities, err = readIdentities(parsed.identityFile)
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	var result backup.CheckResult
+	result, err = backup.Check(parsed.folder, identities, macKey)
+	if err != nil {
+		logger.Error("the backup can't be restored", slog.Any("error", err))
+		return exitError
+	}
+	if !result.Manifest.PostQuantum {
+		logger.Warn(backupKeyWarning)
+	}
+	_, _ = fmt.Fprintf(a.stdout, "backup OK: created %s, schema version %d, %d SQL statements, %d sites, %d files, %d bytes of data\n",
+		result.Manifest.Created.Format(time.RFC3339), result.Manifest.SchemaVersion, result.Statements,
+		result.Data.Sites, result.Data.Files, result.Data.Bytes)
+	return exitOK
+}
+
+// runRestore restores a backup into an empty database and an empty data
+// folder, then gives the runtime account its grants and brings the schema
+// up to this binary's version.
+func (a *app) runRestore(ctx context.Context, args []string) int {
+	var parsed backupArgs
+	var ok bool
+	parsed, ok = a.parseBackupArgs("restore", args, true)
+	if !ok {
+		return exitUsage
+	}
+	var settings config.Config
+	var logger *slog.Logger
+	var code int
+	settings, logger, code, ok = a.loadConfig(config.CommandRestore)
+	if !ok {
+		return code
+	}
+	var keepOwners bool = !parsed.ignoreOwners
+	if keepOwners && os.Geteuid() != 0 {
+		logger.Error("restore needs root to give the files their owners back (sudo); use --ignore-owners only for a test restore")
+		return exitError
+	}
+	var identities []age.Identity
+	var err error
+	identities, err = readIdentities(parsed.identityFile)
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	var macKey []byte
+	macKey, ok = manifestKey(settings, logger)
+	if !ok {
+		return exitError
+	}
+	var manifest backup.Manifest
+	manifest, err = backup.ReadManifest(parsed.folder, macKey)
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	var latest int64
+	latest, err = db.LatestVersion()
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	if manifest.SchemaVersion > latest {
+		logger.Error(fmt.Sprintf("the backup's schema (version %d) is newer than this binary (version %d); restore with the AutoHoster version that wrote it", manifest.SchemaVersion, latest))
+		return exitError
+	}
+	var database *sql.DB
+	database, err = db.Open(ctx, settings.Database, db.AccountMigrate)
+	if err != nil {
+		logger.Error(err.Error())
+		return exitError
+	}
+	defer func() { _ = database.Close() }()
+	var result backup.RestoreResult
+	result, err = backup.Restore(ctx, backup.RestoreOptions{
+		Path:       parsed.folder,
+		Identities: identities,
+		DB:         database,
+		DataRoot:   settings.DataRoot,
+		KeepOwners: keepOwners,
+		MACKey:     macKey,
+	})
+	if err != nil {
+		logger.Error("restore failed", slog.Any("error", err))
+		return exitError
+	}
+	logger.Info("backup restored", slog.Int("statements", result.Statements), slog.Int("sites", result.Data.Sites),
+		slog.Int("files", result.Data.Files), slog.Int64("bytes", result.Data.Bytes))
+	// The same as "autohoster migrate": newer migrations, then the grants.
+	var results []db.MigrationResult
+	results, err = db.Migrate(ctx, database, settings.Database.Name, settings.Database.User, logger)
+	for _, migration := range results {
+		logger.Info("migration applied", slog.Int64("version", migration.Version), slog.String("file", migration.File))
+	}
+	if err != nil {
+		logger.Error("the backup is restored, but updating the schema failed; fix the error and run autohoster migrate", slog.Any("error", err))
+		return exitError
+	}
+	logger.Info("restore complete; start the executor, then serve. Images and containers aren't in backups: deploy (or rebuild) every site once")
+	return exitOK
 }
 
 // PortPolicy is the port deny-list for these settings: the base ports plus
