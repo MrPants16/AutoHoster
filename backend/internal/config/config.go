@@ -30,6 +30,7 @@ type Command string
 const (
 	CommandServe        Command = "serve"
 	CommandExecutor     Command = "executor"
+	CommandProxy        Command = "proxy"
 	CommandMigrate      Command = "migrate"
 	CommandAccountsSQL  Command = "accounts-sql"
 	CommandInviteCreate Command = "invite create"
@@ -455,6 +456,8 @@ func (c Config) Validate(command Command) ([]string, error) {
 		require(KeyMasterKey, c.MasterKey.IsSet())
 		requireDir(KeySitesRoot, c.SitesRoot)
 		requireDir(KeyDataRoot, c.DataRoot)
+	case CommandProxy:
+		// Only the database.
 	case CommandMigrate:
 		require(KeyDBMigratePassword, c.Database.MigratePassword.IsSet())
 		if len(c.Database.MigratePassword.Reveal()) > 0 && len(c.Database.MigratePassword.Reveal()) < minPasswordLength {

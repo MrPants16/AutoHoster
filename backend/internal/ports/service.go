@@ -73,9 +73,9 @@ func (e *OutsideError) Error() string {
 type Move struct {
 	Site    SiteOnPort
 	NewPort uint16
-	// RestartQueued is false for stopped sites (they get the port at their
+	// MoveQueued is false for stopped sites (they get the port at their
 	// next start).
-	RestartQueued bool
+	MoveQueued bool
 }
 
 // Overview is what the Settings page shows.
@@ -322,11 +322,11 @@ func (s *Service) moveSite(ctx context.Context, queries *store.Queries, row stor
 	}
 	var move Move = Move{Site: siteOnPort(row), NewPort: newPort}
 	if row.Status != store.SitesStatusStopped {
-		_, err = queries.QueueJob(ctx, store.QueueJobParams{SiteID: row.ID, Action: store.JobsActionRestart, CreatedAt: now})
+		_, err = queries.QueueJob(ctx, store.QueueJobParams{SiteID: row.ID, Action: store.JobsActionStart, CreatedAt: now})
 		if err != nil {
-			return Move{}, fmt.Errorf("queue restart of site %d: %w", row.ID, err)
+			return Move{}, fmt.Errorf("queue the move of site %d: %w", row.ID, err)
 		}
-		move.RestartQueued = true
+		move.MoveQueued = true
 	}
 	var siteID uint64 = row.ID
 	err = audit.Write(ctx, queries, now, audit.Entry{

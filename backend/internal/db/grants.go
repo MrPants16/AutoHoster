@@ -41,6 +41,8 @@ var runtimeGrants []runtimeGrant = []runtimeGrant{
 	{table: "site_metrics", privileges: "SELECT, INSERT, UPDATE, DELETE"},
 	{table: "log_watches", privileges: "SELECT, INSERT, UPDATE, DELETE"},
 	{table: "container_logs", privileges: "SELECT, INSERT, UPDATE, DELETE"},
+	{table: "proxy_routes", privileges: "SELECT, INSERT, UPDATE, DELETE"},
+	{table: "proxy_state", privileges: "SELECT, INSERT, UPDATE"},
 	{table: "audit_log", privileges: "SELECT, INSERT"},
 	{table: versionTable, privileges: "SELECT"},
 }

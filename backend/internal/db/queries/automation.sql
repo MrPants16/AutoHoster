@@ -84,3 +84,8 @@ INSERT INTO limit_settings (id, cpu_milli, memory_mib, pids, data_warn_mib, upda
 VALUES (1, sqlc.arg(cpu_milli), sqlc.arg(memory_mib), sqlc.arg(pids), sqlc.arg(data_warn_mib), sqlc.arg(updated_at), sqlc.arg(updated_by))
 ON DUPLICATE KEY UPDATE cpu_milli = VALUES(cpu_milli), memory_mib = VALUES(memory_mib), pids = VALUES(pids),
                         data_warn_mib = VALUES(data_warn_mib), updated_at = VALUES(updated_at), updated_by = VALUES(updated_by);
+
+-- name: KeepDeployedAsSeen :exec
+-- Before a rollback: the commit that ran until now counts as tried, so the
+-- poller doesn't deploy it again right away.
+UPDATE sites SET seen_sha = COALESCE(seen_sha, deployed_sha) WHERE id = ?;

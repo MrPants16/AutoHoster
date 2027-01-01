@@ -417,6 +417,11 @@ func (s *Server) deploymentsView(ctx context.Context, site authz.Site, page int)
 		view.HasMore = true
 		rows = rows[:deploymentsPerPage]
 	}
+	var current store.LatestHealthyDeploymentRow
+	current, err = s.currentDeployment(ctx, site.ID)
+	if err != nil {
+		return view, err
+	}
 	var now time.Time = s.options.Now()
 	for _, row := range rows {
 		var out components.DeploymentRow = components.DeploymentRow{
@@ -429,6 +434,8 @@ func (s *Server) deploymentsView(ctx context.Context, site authz.Site, page int)
 		if row.StartedAt.Valid && row.FinishedAt.Valid {
 			out.Duration = formatSeconds(row.FinishedAt.Time.Sub(row.StartedAt.Time))
 		}
+		out.Current = row.ID == current.ID
+		out.CanRollBack = row.Status == store.DeploymentsStatusHealthy && row.ArtifactRef.Valid && row.ArtifactRef != current.ArtifactRef
 		view.Rows = append(view.Rows, out)
 	}
 	return view, nil

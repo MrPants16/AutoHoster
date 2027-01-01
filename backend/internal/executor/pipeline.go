@@ -19,6 +19,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
 	"github.com/mrpants16/autohoster/backend/internal/dockerapi"
 	"github.com/mrpants16/autohoster/backend/internal/gitops"
+	"github.com/mrpants16/autohoster/backend/internal/portproxy"
 	"github.com/mrpants16/autohoster/backend/internal/runtime"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/sitedata"
@@ -29,17 +30,18 @@ import (
 
 // Pipeline limits.
 const (
-	maxLogLines      int = 20_000 // per deployment; the rest is dropped with a note
-	maxLogLineBytes  int = 4096
-	keepImages       int = 3 // newest images kept per site (for rollback, Phase 3)
-	defaultDataMount     = "/data"
+	maxLogLines      int   = 20_000 // per deployment; the rest is dropped with a note
+	maxLogLineBytes  int   = 4096
+	keepImages       int32 = 3 // newest images kept per site, for rollback
+	defaultDataMount       = "/data"
 )
 
 // Pipeline runs the site jobs (PLANNING.md §5): deploy, rebuild, check,
-// start, stop and restart.
+// start, stop, restart and rollback.
 type Pipeline struct {
 	DB            *sql.DB
 	Docker        *runtime.Docker
+	Routes        portproxy.Routes // the port proxy's routes
 	Sites         *sitefs.Root
 	Data          *sitedata.Store
 	Git           gitops.Runner // CAFile and Timeout; Logs and Key are set per site
@@ -48,7 +50,6 @@ type Pipeline struct {
 	Now           func() time.Time
 	BuildTimeout  time.Duration // git + build
 	HealthTimeout time.Duration
-	HealthHost    string // address the health check connects to
 	MaxAttempts   uint32 // the executor's; the last attempt marks the deployment failed
 }
 
@@ -67,13 +68,14 @@ func HealthHostFor(bindAddr netip.Addr) string {
 // Handlers returns the job handlers.
 func (p *Pipeline) Handlers() map[store.JobsAction]Handler {
 	return map[store.JobsAction]Handler{
-		store.JobsActionDeploy:  func(ctx context.Context, job Job) error { return p.deploy(ctx, job, true) },
-		store.JobsActionRebuild: func(ctx context.Context, job Job) error { return p.deploy(ctx, job, false) },
-		store.JobsActionCheck:   p.check,
-		store.JobsActionStart:   func(ctx context.Context, job Job) error { return p.startOrRestart(ctx, job, false) },
-		store.JobsActionRestart: func(ctx context.Context, job Job) error { return p.startOrRestart(ctx, job, true) },
-		store.JobsActionStop:    p.stop,
-		store.JobsActionRemove:  p.remove,
+		store.JobsActionDeploy:   func(ctx context.Context, job Job) error { return p.deploy(ctx, job, true) },
+		store.JobsActionRebuild:  func(ctx context.Context, job Job) error { return p.deploy(ctx, job, false) },
+		store.JobsActionCheck:    p.check,
+		store.JobsActionStart:    func(ctx context.Context, job Job) error { return p.startOrRestart(ctx, job, false) },
+		store.JobsActionRestart:  func(ctx context.Context, job Job) error { return p.startOrRestart(ctx, job, true) },
+		store.JobsActionStop:     p.stop,
+		store.JobsActionRollback: p.rollback,
+		store.JobsActionRemove:   p.remove,
 	}
 }
 
@@ -175,17 +177,18 @@ func (p *Pipeline) runtimeSite(ctx context.Context, s site) (runtime.Site, error
 	}, nil
 }
 
-// healthy returns the health check of a site's new container.
-func (p *Pipeline) healthy(s site, logs *logSink) func(context.Context) error {
-	return func(ctx context.Context) error {
+// healthy returns the health check of a site's container: it asks the
+// container itself, not the site's port, which may still be the old one's.
+func (p *Pipeline) healthy(s site, logs *logSink) func(context.Context, netip.AddrPort, string) error {
+	return func(ctx context.Context, addr netip.AddrPort, containerID string) error {
 		if logs != nil {
-			logs.system("waiting for %s to answer on port %d (up to %s)", s.row.HealthCheckPath, *s.row.HostPort, p.HealthTimeout)
+			logs.system("waiting for the new container to answer on %s (up to %s)", s.row.HealthCheckPath, p.HealthTimeout)
 		}
-		return runtime.HealthCheck(ctx, p.HealthHost, *s.row.HostPort, s.row.HealthCheckPath, p.HealthTimeout,
+		return runtime.HealthCheck(ctx, addr.Addr().String(), addr.Port(), s.row.HealthCheckPath, p.HealthTimeout,
 			func(ctx context.Context) (bool, error) {
 				var state dockerapi.ContainerState
 				var err error
-				state, err = p.Docker.State(ctx, s.row.ID)
+				state, err = p.Docker.Client().InspectContainer(ctx, containerID)
 				if err != nil {
 					return false, err
 				}
@@ -202,7 +205,6 @@ func (p *Pipeline) deploy(ctx context.Context, job Job, fetch bool) (err error) 
 	if err != nil {
 		return err
 	}
-	var queries *store.Queries = p.queries()
 	var deploymentID uint64
 	if job.DeploymentID != nil {
 		deploymentID = *job.DeploymentID
@@ -217,7 +219,45 @@ func (p *Pipeline) deploy(ctx context.Context, job Job, fetch bool) (err error) 
 		}
 		job.DeploymentID = &deploymentID
 	}
-	return p.runDeployment(ctx, job, s, deploymentID, fetch, queries)
+	return p.runDeployment(ctx, job, s, deploymentID, p.fromSource(s, deploymentID, fetch))
+}
+
+// rollback runs the image of an earlier deployment again. The deployment
+// of this job was created with that image and its commit.
+func (p *Pipeline) rollback(ctx context.Context, job Job) error {
+	if job.DeploymentID == nil {
+		return Permanent(errors.New("a rollback needs a deployment"))
+	}
+	var s site
+	var err error
+	s, err = p.loadSite(ctx, job.SiteID)
+	if err != nil {
+		return err
+	}
+	var deployment store.Deployment
+	deployment, err = p.queries().GetDeployment(ctx, *job.DeploymentID)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (deployment.SiteID != s.row.ID || !deployment.ArtifactRef.Valid) {
+		return Permanent(errors.New("the deployment to roll back to no longer exists"))
+	}
+	if err != nil {
+		return err
+	}
+	return p.runDeployment(ctx, job, s, deployment.ID, func(ctx context.Context, logs *logSink) (prepared, error) {
+		logs.system("rolling back to %s", deployment.ArtifactRef.String)
+		var exists bool
+		var imageErr error
+		exists, imageErr = p.Docker.ImageExists(ctx, deployment.ArtifactRef.String)
+		if imageErr != nil {
+			return prepared{}, imageErr
+		}
+		if !exists {
+			return prepared{}, Permanent(errors.New("the image of that deployment is no longer on this server"))
+		}
+		// The commit that runs now counts as tried, or the poller would
+		// deploy it again within minutes.
+		imageErr = p.queries().KeepDeployedAsSeen(ctx, s.row.ID)
+		return prepared{image: deployment.ArtifactRef.String, commitSHA: deployment.CommitSha.String}, imageErr
+	})
 }
 
 // createDeployment inserts a queued deployment.
@@ -231,8 +271,16 @@ func (p *Pipeline) createDeployment(ctx context.Context, siteID uint64, trigger 
 	return uint64(id), nil // #nosec G115 -- AUTO_INCREMENT ids are positive
 }
 
-// runDeployment is deploy after the deployment row exists.
-func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymentID uint64, fetch bool, queries *store.Queries) (err error) {
+// prepared is an image ready to run.
+type prepared struct {
+	image     string
+	commitSHA string // "" without a repository
+}
+
+// runDeployment is a deployment after its row exists: get the image with
+// prepare, switch to it, record.
+func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymentID uint64, prepare func(context.Context, *logSink) (prepared, error)) (err error) {
+	var queries *store.Queries = p.queries()
 	var logs *logSink = newLogSink(queries, deploymentID, p.now)
 	defer logs.close()
 	if job.Attempt > 1 {
@@ -276,71 +324,14 @@ func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymen
 		return err
 	}
 
-	var buildCtx context.Context
-	var cancelBuild context.CancelFunc
-	buildCtx, cancelBuild = context.WithTimeout(ctx, p.BuildTimeout)
-	defer cancelBuild()
-
-	var dir *sitefs.SiteDir
-	dir, err = p.Sites.OpenSite(s.row.FolderName)
-	if errors.Is(err, sitefs.ErrNotMounted) {
-		return err // the NAS may come back: retry
-	}
+	// Without the port proxy the new container could never take over: say
+	// so before building.
+	err = p.Routes.Ready(ctx)
 	if err != nil {
-		return Permanent(fmt.Errorf("site folder: %w", err))
-	}
-	defer func() { _ = dir.Close() }()
-
-	var commitSHA string
-	if s.row.RepoUrl.Valid {
-		var commit gitops.Commit
-		commit, err = p.checkout(buildCtx, s, dir, fetch, logs)
-		if err != nil {
-			return err
-		}
-		commitSHA = commit.SHA
-		err = queries.SetDeploymentCommit(ctx, store.SetDeploymentCommitParams{
-			CommitSha: sql.NullString{String: commit.SHA, Valid: true}, CommitMsg: sql.NullString{String: commit.Subject, Valid: commit.Subject != ""}, ID: deploymentID,
-		})
-		if err != nil {
-			return err
-		}
-		err = queries.SetSiteSeen(ctx, store.SetSiteSeenParams{SeenSha: sql.NullString{String: commit.SHA, Valid: true}, ID: s.row.ID})
-		if err != nil {
-			return err
-		}
-		logs.system("commit %s %s", shortSHA(commit.SHA), commit.Subject)
-	} else {
-		logs.system("no repository: building the folder as it is")
-	}
-
-	var siteType sitetypes.Type = sitetypes.Type(s.row.SiteType)
-	var plan sitetypes.BuildPlan
-	plan, err = sitetypes.Plan(siteType, s.config)
-	if err != nil {
-		return Permanent(err)
-	}
-	err = checkInputs(dir, siteType, s.config)
-	if err != nil {
-		return Permanent(err)
-	}
-	var tag string = runtime.ImageTag(s.row.ID, commitSHA, p.now())
-	logs.system("building %s", tag)
-	var imageID string
-	imageID, err = p.Docker.Build(buildCtx, s.row.ID, tag, plan.Dockerfile, func(w io.Writer) error {
-		return runtime.WriteContext(buildCtx, dir, plan, w, logs.systemWriter())
-	}, logs)
-	if err != nil {
-		var buildErr *dockerapi.BuildError
-		if errors.As(err, &buildErr) || errors.Is(err, runtime.ErrContextTooLarge) {
-			return Permanent(err)
-		}
-		if buildCtx.Err() == context.DeadlineExceeded {
-			return Permanent(fmt.Errorf("the build took longer than %s", p.BuildTimeout))
-		}
 		return err
 	}
-	err = queries.SetDeploymentArtifact(ctx, store.SetDeploymentArtifactParams{ArtifactRef: sql.NullString{String: tag, Valid: true}, ID: deploymentID})
+	var ready prepared
+	ready, err = prepare(ctx, logs)
 	if err != nil {
 		return err
 	}
@@ -354,19 +345,22 @@ func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymen
 	if err != nil {
 		return err
 	}
-	logs.system("starting the new container on port %d", target.HostPort)
+	logs.system("starting the new container next to the current one")
 	var containerID string
-	containerID, err = p.Docker.Replace(ctx, target, tag, p.healthy(s, logs))
+	containerID, err = p.Docker.Replace(ctx, target, ready.image, p.Routes, p.healthy(s, logs))
+	if errors.Is(err, runtime.ErrRoute) {
+		return err // the port proxy's problem, not the site's: retry
+	}
 	if err != nil {
 		return Permanent(err)
 	}
-	logs.system("healthy")
+	logs.system("healthy; port %d now goes to the new container", target.HostPort)
 	var now time.Time = p.now()
 	err = queries.FinishDeployment(ctx, store.FinishDeploymentParams{Status: store.DeploymentsStatusHealthy, Now: sql.NullTime{Time: now, Valid: true}, ID: deploymentID})
 	if err != nil {
 		return err
 	}
-	err = queries.SetSiteDeployed(ctx, store.SetSiteDeployedParams{DeployedSha: sql.NullString{String: commitSHA, Valid: commitSHA != ""}, Now: sql.NullTime{Time: now, Valid: true}, ID: s.row.ID})
+	err = queries.SetSiteDeployed(ctx, store.SetSiteDeployedParams{DeployedSha: sql.NullString{String: ready.commitSHA, Valid: ready.commitSHA != ""}, Now: sql.NullTime{Time: now, Valid: true}, ID: s.row.ID})
 	if err != nil {
 		return err
 	}
@@ -376,11 +370,120 @@ func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymen
 	if err != nil {
 		return err
 	}
-	var pruneErr error = p.Docker.PruneImages(ctx, s.row.ID, keepImages, imageID)
-	if pruneErr != nil {
-		p.Logger.Warn("removing old images failed", "site", s.row.ID, "err", pruneErr)
+	err = p.pruneImages(ctx, s.row.ID)
+	if err != nil {
+		p.Logger.Warn("removing old images failed", "site", s.row.ID, "err", err)
 	}
 	return nil
+}
+
+// pruneImages keeps the images of the newest healthy deployments and takes
+// the others away from their deployments too, so the page only offers a
+// rollback that works.
+func (p *Pipeline) pruneImages(ctx context.Context, siteID uint64) error {
+	var queries *store.Queries = p.queries()
+	var kept []sql.NullString
+	var err error
+	kept, err = queries.NewestArtifacts(ctx, store.NewestArtifactsParams{SiteID: siteID, Limit: keepImages})
+	if err != nil || len(kept) == 0 {
+		return err
+	}
+	err = queries.ClearOldArtifacts(ctx, store.ClearOldArtifactsParams{SiteID: siteID, Kept: kept})
+	if err != nil {
+		return err
+	}
+	var tags []string
+	for _, tag := range kept {
+		tags = append(tags, tag.String)
+	}
+	var state dockerapi.ContainerState
+	state, err = p.Docker.State(ctx, siteID)
+	if err != nil {
+		return err
+	}
+	return p.Docker.PruneImages(ctx, siteID, tags, state.Image)
+}
+
+// fromSource returns the prepare step that builds the site's folder, after
+// updating it from the repository if it has one.
+func (p *Pipeline) fromSource(s site, deploymentID uint64, fetch bool) func(context.Context, *logSink) (prepared, error) {
+	return func(ctx context.Context, logs *logSink) (prepared, error) {
+		return p.build(ctx, s, deploymentID, fetch, logs)
+	}
+}
+
+// build updates the site folder and builds its image.
+func (p *Pipeline) build(ctx context.Context, s site, deploymentID uint64, fetch bool, logs *logSink) (prepared, error) {
+	var queries *store.Queries = p.queries()
+	var err error
+	var buildCtx context.Context
+	var cancelBuild context.CancelFunc
+	buildCtx, cancelBuild = context.WithTimeout(ctx, p.BuildTimeout)
+	defer cancelBuild()
+
+	var dir *sitefs.SiteDir
+	dir, err = p.Sites.OpenSite(s.row.FolderName)
+	if errors.Is(err, sitefs.ErrNotMounted) {
+		return prepared{}, err // the NAS may come back: retry
+	}
+	if err != nil {
+		return prepared{}, Permanent(fmt.Errorf("site folder: %w", err))
+	}
+	defer func() { _ = dir.Close() }()
+
+	var commitSHA string
+	if s.row.RepoUrl.Valid {
+		var commit gitops.Commit
+		commit, err = p.checkout(buildCtx, s, dir, fetch, logs)
+		if err != nil {
+			return prepared{}, err
+		}
+		commitSHA = commit.SHA
+		err = queries.SetDeploymentCommit(ctx, store.SetDeploymentCommitParams{
+			CommitSha: sql.NullString{String: commit.SHA, Valid: true}, CommitMsg: sql.NullString{String: commit.Subject, Valid: commit.Subject != ""}, ID: deploymentID,
+		})
+		if err != nil {
+			return prepared{}, err
+		}
+		err = queries.SetSiteSeen(ctx, store.SetSiteSeenParams{SeenSha: sql.NullString{String: commit.SHA, Valid: true}, ID: s.row.ID})
+		if err != nil {
+			return prepared{}, err
+		}
+		logs.system("commit %s %s", shortSHA(commit.SHA), commit.Subject)
+	} else {
+		logs.system("no repository: building the folder as it is")
+	}
+
+	var siteType sitetypes.Type = sitetypes.Type(s.row.SiteType)
+	var plan sitetypes.BuildPlan
+	plan, err = sitetypes.Plan(siteType, s.config)
+	if err != nil {
+		return prepared{}, Permanent(err)
+	}
+	err = checkInputs(dir, siteType, s.config)
+	if err != nil {
+		return prepared{}, Permanent(err)
+	}
+	var tag string = runtime.ImageTag(s.row.ID, commitSHA, deploymentID, p.now())
+	logs.system("building %s", tag)
+	_, err = p.Docker.Build(buildCtx, s.row.ID, tag, plan.Dockerfile, func(w io.Writer) error {
+		return runtime.WriteContext(buildCtx, dir, plan, w, logs.systemWriter())
+	}, logs)
+	if err != nil {
+		var buildErr *dockerapi.BuildError
+		if errors.As(err, &buildErr) || errors.Is(err, runtime.ErrContextTooLarge) {
+			return prepared{}, Permanent(err)
+		}
+		if buildCtx.Err() == context.DeadlineExceeded {
+			return prepared{}, Permanent(fmt.Errorf("the build took longer than %s", p.BuildTimeout))
+		}
+		return prepared{}, err
+	}
+	err = queries.SetDeploymentArtifact(ctx, store.SetDeploymentArtifactParams{ArtifactRef: sql.NullString{String: tag, Valid: true}, ID: deploymentID})
+	if err != nil {
+		return prepared{}, err
+	}
+	return prepared{image: tag, commitSHA: commitSHA}, nil
 }
 
 // checkout clones the repository into an empty site folder, or updates it.
@@ -511,12 +614,12 @@ func (p *Pipeline) check(ctx context.Context, job Job) error {
 		return err
 	}
 	job.DeploymentID = &deploymentID
-	return p.runDeployment(ctx, job, s, deploymentID, true, p.queries())
+	return p.runDeployment(ctx, job, s, deploymentID, p.fromSource(s, deploymentID, true))
 }
 
-// startOrRestart starts (or restarts) the site's container. A container
-// with an old port or old limits, or none at all, is recreated from the
-// last healthy image.
+// startOrRestart starts (or restarts) the site's container and sends the
+// site's port to it. A container with old limits or variables, or none at
+// all, is replaced from the same (or the last healthy) image.
 func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) error {
 	var s site
 	var err error
@@ -526,6 +629,13 @@ func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) er
 	}
 	var target runtime.Site
 	target, err = p.runtimeSite(ctx, s)
+	if err != nil {
+		return err
+	}
+	err = p.Routes.Ready(ctx)
+	if err == nil {
+		err = p.Docker.Recover(ctx, s.row.ID, p.Routes)
+	}
 	if err != nil {
 		return err
 	}
@@ -542,7 +652,12 @@ func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) er
 			err = p.Docker.Start(ctx, s.row.ID)
 		}
 		if err == nil {
-			err = p.healthy(s, nil)(ctx)
+			var addr netip.AddrPort
+			addr, _ = runtime.ContainerAddr(s.row.ID, state)
+			err = p.healthy(s, nil)(ctx, addr, state.ID)
+			if err == nil {
+				err = p.Routes.Switch(ctx, s.row.ID, target.HostPort, addr.String())
+			}
 		}
 	case err == nil || errors.Is(err, dockerapi.ErrNotFound):
 		var image string = state.Image
@@ -557,7 +672,7 @@ func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) er
 			}
 			image = artifact.String
 		}
-		containerID, err = p.Docker.Replace(ctx, target, image, p.healthy(s, nil))
+		containerID, err = p.Docker.Replace(ctx, target, image, p.Routes, p.healthy(s, nil))
 	}
 	if err != nil {
 		var settle context.Context
@@ -571,6 +686,9 @@ func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) er
 			return Permanent(errors.New("the site's image isn't on this server (restored from a backup, or removed); deploy or rebuild the site"))
 		}
 		var apiErr *dockerapi.APIError
+		if errors.Is(err, runtime.ErrRoute) {
+			return err
+		}
 		if errors.As(err, &apiErr) || strings.Contains(err.Error(), "health check") || strings.Contains(err.Error(), "stopped right after") {
 			return Permanent(err)
 		}
@@ -582,7 +700,7 @@ func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) er
 	})
 }
 
-// stop stops the site's container.
+// stop closes the site's port and stops its container.
 func (p *Pipeline) stop(ctx context.Context, job Job) error {
 	var row store.GetSiteForExecutorRow
 	var err error
@@ -590,6 +708,14 @@ func (p *Pipeline) stop(ctx context.Context, job Job) error {
 	if errors.Is(err, sql.ErrNoRows) {
 		return Permanent(errors.New("the site no longer exists"))
 	}
+	if err != nil {
+		return err
+	}
+	err = p.Docker.Recover(ctx, row.ID, p.Routes)
+	if err != nil {
+		return err
+	}
+	err = p.Routes.Remove(ctx, row.ID)
 	if err != nil {
 		return err
 	}
@@ -613,11 +739,15 @@ func (p *Pipeline) remove(ctx context.Context, job Job) error {
 	if err != nil {
 		return err
 	}
+	err = p.Routes.Remove(ctx, job.SiteID)
+	if err != nil {
+		return err
+	}
 	err = p.Docker.Remove(ctx, job.SiteID)
 	if err != nil {
 		return err
 	}
-	return p.Docker.PruneImages(ctx, job.SiteID, 0, "")
+	return p.Docker.PruneImages(ctx, job.SiteID, nil, "")
 }
 
 // shortSHA is the first 12 characters of a commit id.

@@ -361,7 +361,7 @@ Updates the site (plain form post). Same fields and rules as `POST /sites`, minu
 with a repository.
 - Repository URL or branch change → deploy queued. Site type / type settings / health
   path / data path change → rebuild queued (if the site was ever deployed). Port change
-  → restart queued (if deployed and not stopped).
+  → `start` job queued (if deployed and not stopped): it moves the running site's port without a restart.
 - Changing to an SSH address needs the site's deploy key first (`422`; see *Automatic
   deploys* below).
 - Adding a repository to a site without one, or removing it, is **not possible yet**
@@ -389,8 +389,8 @@ folder and the folder name are **kept**. → `303` to `/?deleted=1`. `422` wrong
 | `POST /sites/{siteId}/check` | sites **with** repo | `git ls-remote` (in `serve`); new commit → deploy queued, else fragment "Already up to date (`abc1234`)" (`200`) |
 | `POST /sites/{siteId}/rebuild` | sites **without** repo | Build from current folder contents, then restart |
 | `POST /sites/{siteId}/start` | all | Start container (clears `stopped_by_admin`). A site that was never built (no healthy deployment: new, or transferred from the archive) is built first: deploy (with repo) or rebuild (without), message "Not built yet: build queued…" |
-| `POST /sites/{siteId}/stop` | all | Stop container |
-| `POST /sites/{siteId}/restart` | all | Restart without rebuilding (never built: as Start) |
+| `POST /sites/{siteId}/stop` | all | Close the port and stop the container |
+| `POST /sites/{siteId}/restart` | all | Restart without rebuilding (never built: as Start). If variables or limits changed, a new container takes over without a gap |
 
 No body. `400` if the action doesn't apply, `409` if a job for this site is already
 waiting or running (one at a time), `429` rate limit (60/min per account).
@@ -402,7 +402,7 @@ waiting or running (one at a time), `429` rate limit (60/min per account).
 | `GET /sites/{siteId}/deployments?page={n}` | `page` ≥ 1 | Fragment: deployments table (20 per page) |
 | `GET /sites/{siteId}/deployments/{deploymentId}/logs` | — | Fragment: stored build log lines |
 | `GET /sites/{siteId}/deployments/{deploymentId}/logs/stream?after={lineId}` | — | **SSE** while the build runs: `event: line` (`data:` an escaped `<div>` line), then `event: done` (`data:` the final status). At most 8 streams per account, 30 min each |
-| `POST /sites/{siteId}/deployments/{deploymentId}/rollback` *(Phase 3)* | — | `202`: rollback job queued; `400` if image no longer kept |
+| `POST /sites/{siteId}/deployments/{deploymentId}/rollback` | — | `202` + status fragment: a new deployment with that one's image is queued (trigger `rollback`), and a stopped site is started. `400` if the image is no longer kept (the newest 3 are) or already runs, `409` if a job is open, `429` as for the actions |
 
 ### `GET /sites/{siteId}/logs/stream?tail={n}` — `user`
 **SSE** of the container's stdout/stderr. `tail`: 0–500 (default 100; anything else
@@ -615,9 +615,9 @@ Restart) on a site that was never built queues its build first (§3).
 
 | Route | Access | Input | Returns |
 |---|---|---|---|
-| `GET /admin/settings` | admin | `done` (notice) | Page: port range ("not set" until saved), used / free counts, sites outside the range, last change (time, admin), deny-listed ports, limits per site |
+| `GET /admin/settings` | admin | `done` (notice) | Page: port range ("not set" until saved), used / free counts, sites outside the range, last change (time, admin), deny-listed ports, limits per site, whether the port proxy is running |
 | `POST /admin/settings/port-range` | admin + reauth | `start`, `end` (1024–65535, `start ≤ end`, no deny-listed ports) | `303` → `?done=range`; `422` field errors; `409` page listing the sites outside the new range (name, port, owner username) with a *Reassign* button — nothing saved |
-| `POST /admin/settings/port-range/reassign` | admin + reauth | `start`, `end` | Saves the range and moves the sites outside it to the lowest free ports inside it, in one transaction; running sites get a `restart` job → `200` page listing the moves once. `409` if the new range has too few free ports (nothing changed), `422` field errors |
+| `POST /admin/settings/port-range/reassign` | admin + reauth | `start`, `end` | Saves the range and moves the sites outside it to the lowest free ports inside it, in one transaction; running sites get a `start` job, which moves their port without a restart → `200` page listing the moves once. `409` if the new range has too few free ports (nothing changed), `422` field errors |
 | `POST /admin/settings/limits` | admin + reauth | `defaultCpus` (0.1–16), `defaultMemoryMiB` (64–65536), `defaultPids` (32–4096), `dataWarnMiB` (0–1048576, 0 = never) | `303` → `?done=limits`; `422` field errors. Replaces the `.env` limits; each site gets them at its next start, restart or deploy |
 | `POST /admin/settings/smtp` *(Phase 5)* | admin + reauth | `host`, `port`, `username`, `password` (encrypted), `from`, `tls` | `200` saved; password never shown again |
 | `POST /admin/settings/smtp/test` *(Phase 5)* | admin | `to` | `200` "Test e-mail sent" or error |

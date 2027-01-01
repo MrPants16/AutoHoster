@@ -1,0 +1,59 @@
+# AutoHoster port proxy (ROADMAP Phase 3): owns the sites' ports and sends
+# each one to the site's current container. Every visitor goes through it,
+# so it is a process of its own: the dashboard and the executor can restart
+# without anyone noticing. It has no Docker access, reads and writes no
+# files, and only needs MySQL to learn about changes.
+# Install: see deploy/README.md.
+
+[Unit]
+Description=AutoHoster port proxy (the sites' ports)
+Documentation=https://github.com/mrpants16/autohoster/blob/main/deploy/README.md
+Wants=network-online.target
+After=network-online.target mysql.service
+# Keep trying for as long as it takes: without it no site is reachable.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=autohoster
+Group=autohoster
+ExecStart=/usr/local/bin/autohoster --env-file /etc/autohoster/.env proxy
+Restart=always
+RestartSec=1s
+# Wrong settings don't get better by trying again.
+RestartPreventExitStatus=78
+TimeoutStopSec=15s
+# One connection in and one out per request.
+LimitNOFILE=65536
+
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

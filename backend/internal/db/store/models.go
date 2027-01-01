@@ -846,6 +846,23 @@ type LogWatch struct {
 	WatchedUntil time.Time
 }
 
+type ProxyRoute struct {
+	SiteID            uint64
+	ListenPort        uint16
+	Target            string
+	Generation        uint64
+	AppliedGeneration uint64
+	Draining          uint32
+	Error             sql.NullString
+	UpdatedAt         time.Time
+}
+
+type ProxyState struct {
+	ID        uint8
+	StartedAt time.Time
+	SeenAt    time.Time
+}
+
 type Session struct {
 	IDHash     []byte
 	UserID     uint64

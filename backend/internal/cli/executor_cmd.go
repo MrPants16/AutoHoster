@@ -15,6 +15,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/monitor"
 	"github.com/mrpants16/autohoster/backend/internal/poller"
+	"github.com/mrpants16/autohoster/backend/internal/portproxy"
 	siteruntime "github.com/mrpants16/autohoster/backend/internal/runtime"
 	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/sitedata"
@@ -67,7 +68,7 @@ func (a *app) runExecutor(ctx context.Context, args []string) int {
 	sites, err = monitor.New(monitor.Options{
 		DB: database, Docker: pipeline.Docker, Data: pipeline.Data, Logger: logger,
 		Interval: settings.Executor.MonitorInterval, Retention: settings.Executor.MetricsRetention,
-		HealthHost: pipeline.HealthHost,
+		HealthHost: executor.HealthHostFor(settings.Executor.SiteBindAddr),
 	})
 	if err != nil {
 		logger.Error("the executor can't start", "err", err)
@@ -165,11 +166,11 @@ func NewPipeline(ctx context.Context, settings config.Config, database *sql.DB, 
 		NanoCPUs:         int64(settings.Executor.SiteCPUs * 1e9),
 		Pids:             int64(settings.Executor.SitePids),
 		BuildMemoryBytes: int64(settings.Executor.BuildMemoryMB) * bytesPerMB,
-		BindAddr:         settings.Executor.SiteBindAddr,
 	}
 	return &executor.Pipeline{
 		DB:            database,
 		Docker:        siteruntime.NewDocker(client, limits),
+		Routes:        portproxy.Routes{DB: database},
 		Sites:         sites,
 		Data:          data,
 		Git:           gitops.Runner{CAFile: settings.Executor.GitCAFile, KnownHostsFile: settings.Executor.GitKnownHostsFile, Timeout: settings.Executor.BuildTimeout},
@@ -178,7 +179,6 @@ func NewPipeline(ctx context.Context, settings config.Config, database *sql.DB, 
 		Now:           time.Now,
 		BuildTimeout:  settings.Executor.BuildTimeout,
 		HealthTimeout: settings.Executor.HealthTimeout,
-		HealthHost:    executor.HealthHostFor(settings.Executor.SiteBindAddr),
 		MaxAttempts:   executor.DefaultMaxAttempts,
 	}, nil
 }

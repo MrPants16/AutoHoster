@@ -163,6 +163,17 @@ func (q *Queries) GetSiteForWebhook(ctx context.Context, id uint64) (GetSiteForW
 	return i, err
 }
 
+const keepDeployedAsSeen = `-- name: KeepDeployedAsSeen :exec
+UPDATE sites SET seen_sha = COALESCE(seen_sha, deployed_sha) WHERE id = ?
+`
+
+// Before a rollback: the commit that ran until now counts as tried, so the
+// poller doesn't deploy it again right away.
+func (q *Queries) KeepDeployedAsSeen(ctx context.Context, id uint64) error {
+	_, err := q.db.ExecContext(ctx, keepDeployedAsSeen, id)
+	return err
+}
+
 const listSitesToPoll = `-- name: ListSitesToPoll :many
 SELECT s.id, s.repo_url, s.branch, s.deploy_key, s.deployed_sha, s.seen_sha
 FROM sites s

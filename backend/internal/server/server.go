@@ -288,6 +288,7 @@ func (s *Server) dashboardRoutes() http.Handler {
 				site.Get("/deployments", s.handleDeployments)
 				site.Get("/deployments/{deploymentID}/logs", s.handleDeployLog)
 				site.Get("/deployments/{deploymentID}/logs/stream", s.handleDeployLogStream)
+				site.Post("/deployments/{deploymentID}/rollback", s.handleRollback)
 				site.Get("/metrics", s.handleSiteMetrics)
 				site.Get("/logs/stream", s.handleContainerLogStream)
 			})

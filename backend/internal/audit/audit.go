@@ -45,6 +45,7 @@ const (
 	ActionSiteStart         string = "site_start"
 	ActionSiteStop          string = "site_stop"
 	ActionSiteRestart       string = "site_restart"
+	ActionSiteRollback      string = "site_rollback"
 	ActionSiteFilesUpload   string = "site_files_upload"
 	ActionSiteFilesDelete   string = "site_files_delete"
 	// A site's secrets. The details never hold a value, only names.
@@ -85,7 +86,7 @@ var AllActions []string = []string{
 	ActionInviteRevoke, ActionAccountLimit, ActionAccountBlock, ActionAccountUnblock,
 	ActionAccountDisable, ActionAccountEnable, ActionPortRangeChange, ActionPortsReassign,
 	ActionSitePortChange, ActionSiteCreate, ActionSiteEdit, ActionSiteDelete, ActionSiteCheck,
-	ActionSiteRebuild, ActionSiteStart, ActionSiteStop, ActionSiteRestart,
+	ActionSiteRebuild, ActionSiteStart, ActionSiteStop, ActionSiteRestart, ActionSiteRollback,
 	ActionSiteEnvSet, ActionSiteEnvDelete, ActionSiteWebhookRotate, ActionSiteDeployKeyRotate, ActionLimitsChange,
 	ActionSiteFilesUpload, ActionSiteFilesDelete, ActionAdminSiteStart, ActionAdminSiteStop, ActionAdminSiteRestart,
 	ActionAccountDelete, ActionSiteTransfer, ActionSiteReceive,

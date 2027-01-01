@@ -116,10 +116,10 @@ func TestWriteContext(t *testing.T) {
 }
 
 func TestImageTag(t *testing.T) {
-	if tag := ImageTag(12, "0123456789abcdef0123456789abcdef01234567", testTime); tag != "site-12:0123456789ab" {
+	if tag := ImageTag(12, "0123456789abcdef0123456789abcdef01234567", 7, testTime); tag != "site-12:0123456789ab-7" {
 		t.Errorf("commit tag %q", tag)
 	}
-	if tag := ImageTag(12, "", testTime); tag != "site-12:local-20261226-101500" {
+	if tag := ImageTag(12, "", 7, testTime); tag != "site-12:local-20261226-101500" {
 		t.Errorf("local tag %q", tag)
 	}
 }

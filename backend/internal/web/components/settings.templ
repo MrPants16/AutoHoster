@@ -20,7 +20,7 @@ templ AdminSettings(page Page, view SettingsView) {
 		if len(view.Blocked) > 0 {
 			<section class="panel section" aria-live="polite">
 				<h2 class="section-title">These sites use ports outside { view.BlockedRange }</h2>
-				<p class="muted">The range was not saved. Reassign gives each of them the lowest free port in { view.BlockedRange } and restarts the ones that are running, so their container is published on the new port. Update your reverse proxy afterwards.</p>
+				<p class="muted">The range was not saved. Reassign gives each of them the lowest free port in { view.BlockedRange } and opens it there at once for the ones that are running, without restarting them. Update your reverse proxy afterwards.</p>
 				@portSiteTable(view.Blocked, false)
 				<form class="form section" method="post" action="/admin/settings/port-range/reassign">
 					@csrfField(page)
@@ -34,6 +34,14 @@ templ AdminSettings(page Page, view SettingsView) {
 			<section class="panel">
 				<h2 class="section-title">Port range</h2>
 				<dl class="facts">
+					<dt>Port proxy</dt>
+					<dd>
+						if view.ProxyAlive {
+							running
+						} else {
+							<span class="flag">not running</span> no site can be reached or deployed until <span class="mono">autohoster proxy</span> runs
+						}
+					</dd>
 					<dt>Range</dt>
 					<dd class="mono">
 						if view.Range != "" {
@@ -132,7 +140,7 @@ templ portSiteTable(sites []PortSiteRow, moved bool) {
 					<th scope="col">Port</th>
 					if moved {
 						<th scope="col">New port</th>
-						<th scope="col">Restart</th>
+						<th scope="col">Move</th>
 					}
 				</tr>
 			</thead>
@@ -145,7 +153,7 @@ templ portSiteTable(sites []PortSiteRow, moved bool) {
 						if moved {
 							<td class="mono">{ portText(site.NewPort) }</td>
 							<td>
-								if site.RestartQueued {
+								if site.MoveQueued {
 									queued
 								} else {
 									<span class="muted">stopped, gets it at the next start</span>

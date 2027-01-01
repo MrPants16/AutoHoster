@@ -156,6 +156,10 @@ type DeploymentRow struct {
 	Duration string
 	When     string
 	Error    string
+	// Current marks the version the site runs; CanRollBack is set for
+	// earlier ones whose image is still kept.
+	Current     bool
+	CanRollBack bool
 }
 
 // DeploymentsView is one page of a site's deployments.
@@ -372,7 +376,7 @@ func RelativeTime(then time.Time, now time.Time) string {
 // jobLabels name the queued actions.
 var jobLabels map[string]string = map[string]string{
 	"check": "check for update", "deploy": "deploy", "rebuild": "rebuild", "start": "start",
-	"stop": "stop", "restart": "restart", "remove": "removal",
+	"stop": "stop", "restart": "restart", "remove": "removal", "rollback": "rollback",
 }
 
 // jobLabel names a queued action.
@@ -427,6 +431,16 @@ func deploymentStatusClass(status string) string {
 // deploymentLogPath is a deployment's stored build log.
 func deploymentLogPath(siteID uint64, deploymentID uint64) string {
 	return sitePathTo(siteID, "deployments/"+strconv.FormatUint(deploymentID, 10)+"/logs")
+}
+
+// rollbackPath rolls a site back to a deployment.
+func rollbackPath(siteID uint64, deploymentID uint64) string {
+	return sitePathTo(siteID, "deployments/"+strconv.FormatUint(deploymentID, 10)+"/rollback")
+}
+
+// rollbackQuestion is the confirmation of a rollback.
+func rollbackQuestion(row DeploymentRow) string {
+	return "Run deployment #" + strconv.FormatUint(row.ID, 10) + " again? The site's data folder stays as it is."
 }
 
 // deploymentStreamPath is a deployment's live build log, after the lines

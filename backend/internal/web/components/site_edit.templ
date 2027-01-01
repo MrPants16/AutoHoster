@@ -1,7 +1,7 @@
 package components
 
 // SiteEdit is the "Edit site" form: the same fields as when hosting it,
-// except the folder. Saving queues a restart (port) or a rebuild (type or
+// except the folder. Saving queues a start (port) or a rebuild (type or
 // settings) when needed.
 templ SiteEdit(page Page, view SiteEditView) {
 	@layout(page) {
@@ -45,7 +45,7 @@ templ SiteEdit(page Page, view SiteEditView) {
 				<label class="field">
 					<span class="field-label">Port</span>
 					<input class="field-input field-number" type="number" name="port" value={ view.Values.Port } min="1024" max="65535" required/>
-					<span class="field-hint">A new port restarts the site on it. Update your reverse proxy afterwards.</span>
+					<span class="field-hint">The site moves to the new port without a restart; the old one closes. Update your reverse proxy afterwards.</span>
 				</label>
 				@fieldError(view.Errors, "port")
 				<label class="field">

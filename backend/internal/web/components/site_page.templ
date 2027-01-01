@@ -112,7 +112,7 @@ templ Deployments(view DeploymentsView) {
 					<th scope="col">Status</th>
 					<th scope="col">Duration</th>
 					<th scope="col">When</th>
-					<th scope="col"><span class="visually-hidden">Log</span></th>
+					<th scope="col"><span class="visually-hidden">Log and rollback</span></th>
 				</tr>
 			</thead>
 			<tbody>
@@ -141,6 +141,12 @@ templ Deployments(view DeploymentsView) {
 						<td>{ row.When }</td>
 						<td>
 							<button class="link-button" type="button" hx-get={ deploymentLogPath(view.SiteID, row.ID) } hx-target="#deployLog" hx-swap="innerHTML">Log</button>
+							if row.Current {
+								<span class="muted">current</span>
+							}
+							if row.CanRollBack {
+								<button class="link-button" type="button" hx-post={ rollbackPath(view.SiteID, row.ID) } hx-target="#siteStatus" hx-swap="outerHTML show:window:top" hx-confirm={ rollbackQuestion(row) }>Roll back</button>
+							}
 						</td>
 					</tr>
 				}

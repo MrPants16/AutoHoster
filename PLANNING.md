@@ -68,7 +68,11 @@ static files and embedded into the Go binary with `go:embed`.
                                      │  - status + metrics sampler  │
                                      └──────────────┬───────────────┘
                      ┌──────────────────────────────┼─────────────────────────┐
-               Docker containers              systemd / PM2          port proxy (Phase 3)
+               Docker containers              systemd / PM2              proxy_routes (MySQL)
+                     ▲                                                        │ read
+                     │ HTTP over loopback            ┌────────────────────────▼─┐
+                     └───────────────────────────────│ autohoster proxy (Go)    │◀── the sites' public ports
+                                                     └──────────────────────────┘
 ```
 
 ### Deployment topology
@@ -77,9 +81,9 @@ static files and embedded into the Go binary with `go:embed`.
  Internet ──▶ owner's reverse proxy ──▶ AutoHoster machine ──NFS──▶ NAS
              (domains + HTTPS,           - autohoster serve           hosted/this
               not part of AutoHoster)    - autohoster executor        hosted/that
-                     │                   - MySQL (local disk)         hosted/...
-                     └─ site.example ──▶ - Docker (local disk)
-                        → :8100          - sites on ports 8100–8199
+                     │                   - MySQL, Docker (local disk) hosted/...
+                     └─ site.example ──▶ - autohoster proxy
+                        → :8100            on ports 8100–8199
 ```
 
 - AutoHoster runs on its **own machine**, separate from the NAS.
@@ -88,8 +92,10 @@ static files and embedded into the Go binary with `go:embed`.
   certificates are configured by the owner in their own reverse proxy, which forwards
   each domain to the site's port. AutoHoster does not manage domains.
 
-- **Server** and **executor** are two processes (same binary, two subcommands:
-  `autohoster serve`, `autohoster executor`).
+- **Server**, **executor** and **port proxy** are three processes (same binary, three
+  subcommands: `autohoster serve`, `autohoster executor`, `autohoster proxy`). The proxy
+  has no Docker access and can only send requests to loopback addresses. It is separate so
+  that the other two can restart or be updated without interrupting any site.
 - The web-facing server **never** touches the Docker socket. Every button in the UI
   only inserts a job; the executor performs it.
 - The executor also samples status and resource metrics and writes them to MySQL; the
@@ -576,17 +582,16 @@ in MySQL (`settings` table) and every site gets one port from that range.
    ```
    `sites.host_port` is also `UNIQUE` as a final guard.
 4. If the range is full, site creation fails with "No free ports in range 8100–8199".
-5. Before starting a site, the executor checks the port is not taken by some other
-   program on the host (`net.Listen` test). If it is, the deploy fails with a clear
-   error and the site is marked `down`; the admin can reassign it.
+5. If some other program on the host has the port, the port proxy can't open it: the
+   deploy fails with a clear error and is tried again; the admin can reassign it.
 6. When a site is deleted its port becomes free again.
 
 **Changing the range**
 - Validation: `1024 ≤ start ≤ end ≤ 65535`, and the range must not include deny-listed ports.
 - Shrinking the range is refused while sites use ports outside the new range; the UI lists
   those sites and offers **"Reassign to new range"**, which gives each a new port and
-  queues a restart (container port mapping changes). Stopped sites get no restart; they
-  use the new port at their next start.
+  moves running sites there without a restart. Stopped sites use the new port at their
+  next start.
 - Until an admin saves a range for the first time, nobody can host a site.
 - Every change is written to the audit log: range changes as the admin's entries, each
   moved site as an entry in its owner's log (shown as done by "admin", without the
@@ -815,16 +820,18 @@ Archived sites
    and only via the Rebuild button).
 4. **Build** — generate the Dockerfile for the site type (§6.1) and build it
    (`site-{id}:{sha}`; for sites without repo `site-{id}:local-<timestamp>`).
-5. **Start** — Phase 1: stop old container, start new one publishing the site's port
-   (short downtime). Phase 3: blue-green — AutoHoster's built-in port proxy owns the
-   site's port and forwards to the current container, which runs on an internal port
-   bound to `127.0.0.1`. The new container is started next to the old one, then the proxy
-   switches over. The owner's reverse proxy keeps pointing at the same port and never
-   needs changing.
-6. **Health check** — HTTP GET on the configured path until healthy or timeout.
-7. **Switch** (Phase 3) — atomically point the port proxy at the new container;
-   in-flight requests to the old one finish first.
-8. **Cleanup** — stop the old container; keep the last N images for rollback.
+5. **Start** — blue-green: the new container (`site-{id}-next`) starts next to the old
+   one on the site's other internal address. Each site has two in `127.64.0.0/10`, port
+   1000, which only programs on this server can reach.
+6. **Health check** — HTTP GET on the configured path of the new container until healthy
+   or timeout. If it fails, the new container is removed; the old one never stopped.
+7. **Switch** — the executor changes the site's row in `proxy_routes` and waits until
+   the port proxy has applied it. New requests go to the new container; the ones still
+   running on the old one may finish (up to 30 s). The owner's reverse proxy keeps
+   pointing at the same port and never needs changing.
+8. **Cleanup** — stop and remove the old container, give the new one its name; keep the
+   images of the newest 3 healthy deployments for rollback. A deploy that was cut off is
+   finished or undone by the site's next job, depending on where the route points.
 9. **Record** — mark deployment `healthy` or `failed`; update `deployed_sha` and
    `last_deployed_at`.
 
@@ -949,6 +956,8 @@ generates typed Go code from them into `backend/internal/db/store/`.
 | `sites` | Owner, name (unique per owner), folder name (unique), repo/branch, site type + JSON settings, host/container port, data mount path, encrypted deploy key / webhook secret / env vars, status, uptime fields | `CHECK`s: owner set unless archived; folder name matches `^[a-z0-9][a-z0-9-]{0,62}$`; repo and branch both set or both empty; auto-deploy only with a repo; host port ≥ 1024. No `ON DELETE` on the owner: sites are archived before their owner is deleted |
 | `deployments` | One build/deploy: commit, trigger, status, image tag, error, times | Deleted with the site |
 | `jobs` | Queue between `serve` and `executor`: action, status, lock, attempts, error | Claimed with `FOR UPDATE SKIP LOCKED` (below) |
+| `proxy_routes` | Per running site: public port, container address, generation, what the proxy has applied, requests still draining, error | Written by the executor, acknowledged by the port proxy |
+| `proxy_state` | Single row: when the port proxy started and last reported | The executor deploys nothing while it is silent |
 | `deploy_logs` | Build log lines per deployment | Deleted with the deployment |
 | `site_metrics` | CPU, memory, network (Gbps), health check time, every 15 s (the newest numbers are also on the `sites` row) | Kept 7 days (`AUTOHOSTER_METRICS_RETENTION_DAYS`) |
 | `log_watches` | Sites whose live container log is open: site, watched until | Set and refreshed by `serve` while the stream runs; the executor follows only these containers |
@@ -979,7 +988,7 @@ Only one job per site runs at a time.
 | MySQL account | Used by | Privileges |
 |---|---|---|
 | `autohoster_migrate` | `autohoster migrate` only | `CREATE, ALTER, DROP, INDEX, REFERENCES, SELECT, INSERT, UPDATE, DELETE` on the `autohoster` schema, `WITH GRANT OPTION` (so it can give the runtime account its table privileges) |
-| `autohoster` | `serve` and `executor` | Per table, set by `autohoster migrate` (list in `backend/internal/db/grants.go`): normal `SELECT, INSERT, UPDATE, DELETE` on most tables; **`admins`: `SELECT` only**; **`audit_log`: `SELECT, INSERT` only**; `invites` and `settings`: no `DELETE`; `goose_db_version`: `SELECT` only. No schema changes at all |
+| `autohoster` | `serve`, `executor` and `proxy` | Per table, set by `autohoster migrate` (list in `backend/internal/db/grants.go`): normal `SELECT, INSERT, UPDATE, DELETE` on most tables; **`admins`: `SELECT` only**; **`audit_log`: `SELECT, INSERT` only**; `invites` and `settings`: no `DELETE`; `goose_db_version`: `SELECT` only. No schema changes at all |
 | a MySQL administrator (you) | Setup and admin promotion | Full |
 
 Both accounts are created with `REQUIRE SSL` (unless `AUTOHOSTER_DB_TLS=off`), so MySQL
@@ -1024,7 +1033,7 @@ AutoHoster/
 ├── backend/
 │   ├── ROUTES.md                     # every HTTP route: access level, inputs, responses
 │   ├── sqlc.yaml                     # sqlc settings (queries → internal/db/store)
-│   ├── cmd/autohoster/               # main.go: serve, executor, migrate, invite create, backup
+│   ├── cmd/autohoster/               # main.go: serve, executor, proxy, migrate, invite create, backup
 │   ├── internal/
 │   │   ├── cli/                      # subcommands, flags, exit codes
 │   │   ├── config/                   # .env loading + validation, Secret type
@@ -1054,13 +1063,13 @@ AutoHoster/
 │   │   ├── sitefiles/                # uploads, file map listing, deletes (os.Root)
 │   │   ├── sitedata/                 # persistent data folders (create, mount, measure size)
 │   │   ├── ports/                    # port range settings + free-port assignment
-│   │   ├── portproxy/                # built-in per-site port proxy (Phase 3 blue-green)
+│   │   ├── portproxy/                # the sites' port proxy and its routes (blue-green)
 │   │   ├── secrets/                  # AES-256-GCM encryption of secrets at rest
 │   │   └── backup/                   # `autohoster backup`: encrypted DB dump + data copy to NAS
 │   └── test/
 │       └── integration/              # tests against real MySQL + Docker (incl. cross-account 404 tests)
 ├── deploy/
-│   ├── systemd/                      # autohoster-serve, autohoster-executor, backup timer units
+│   ├── systemd/                      # autohoster-serve, -executor, -proxy, backup timer and firewall units
 │   ├── mysql/                        # README: one-time MySQL setup (accounts-sql, migrate, admin)
 │   ├── storage/                      # README: one-time setup of the sites folder and data folder
 │   └── dev/                          # compose.yaml for the local dev MySQL (never production)
@@ -1097,6 +1106,7 @@ equivalent to root on the host, so it is treated as a high-value target.
 - If behind a reverse proxy: `X-Forwarded-For` is trusted **only** from the IPs listed
   in `AUTOHOSTER_TRUSTED_PROXIES`; otherwise rate limiting and the audit log could be
   fooled with a forged client IP.
+- Site containers are published on loopback only; the port proxy is the one way in.
 - Host firewall (nftables) on the AutoHoster machine: the site ports accept new
   connections only from the owner's reverse proxy; dashboard port only from LAN/VPN;
   MySQL and the Docker API only from the machine itself. Docker bypasses ufw for
@@ -1318,9 +1328,9 @@ The detailed build order for these phases, with a "Done when" check per step, is
 - [x] Resource limits set by the admin on the Settings page
 
 ### Phase 3 — Zero Downtime
-- [ ] Built-in port proxy per site (stable public port, internal container ports)
-- [ ] Health checks + blue-green switch
-- [ ] One-click rollback to previous image
+- [x] Built-in port proxy per site (stable public port, internal container addresses)
+- [x] Health checks + blue-green switch
+- [x] One-click rollback to a kept image
 
 ### Phase 4 — More Runtimes
 - [ ] Docker Compose site type

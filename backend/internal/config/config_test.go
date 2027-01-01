@@ -298,7 +298,7 @@ func TestValidateAllCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	for _, command := range []Command{CommandServe, CommandExecutor, CommandMigrate, CommandAccountsSQL, CommandInviteCreate, CommandResetCreate, CommandBackup} {
+	for _, command := range []Command{CommandServe, CommandExecutor, CommandProxy, CommandMigrate, CommandAccountsSQL, CommandInviteCreate, CommandResetCreate, CommandBackup} {
 		var warnings []string
 		warnings, err = settings.Validate(command)
 		if err != nil {
@@ -320,6 +320,7 @@ func TestValidateRequiredSettings(t *testing.T) {
 	var cases map[Command][]string = map[Command][]string{
 		CommandServe:        {KeyBaseURL, KeyDBPassword, KeyMasterKey, KeySitesRoot},
 		CommandExecutor:     {KeyDBPassword, KeyMasterKey, KeySitesRoot, KeyDataRoot},
+		CommandProxy:        {KeyDBPassword},
 		CommandMigrate:      {KeyDBMigratePassword},
 		CommandAccountsSQL:  {KeyDBPassword, KeyDBMigratePassword},
 		CommandInviteCreate: {KeyBaseURL, KeyDBPassword},
@@ -420,7 +421,7 @@ func TestSummaryHidesSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []Command{CommandServe, CommandExecutor, CommandMigrate, CommandAccountsSQL, CommandInviteCreate, CommandResetCreate, CommandBackup} {
+	for _, command := range []Command{CommandServe, CommandExecutor, CommandProxy, CommandMigrate, CommandAccountsSQL, CommandInviteCreate, CommandResetCreate, CommandBackup} {
 		var items []SummaryItem = settings.Summary(command)
 		if len(items) == 0 {
 			t.Errorf("%s: empty summary", command)
@@ -434,7 +435,7 @@ func TestSummaryHidesSecrets(t *testing.T) {
 }
 
 func TestEveryCommandHasKeys(t *testing.T) {
-	for _, command := range []Command{CommandServe, CommandExecutor, CommandMigrate, CommandAccountsSQL, CommandInviteCreate, CommandResetCreate, CommandBackup} {
+	for _, command := range []Command{CommandServe, CommandExecutor, CommandProxy, CommandMigrate, CommandAccountsSQL, CommandInviteCreate, CommandResetCreate, CommandBackup} {
 		for _, key := range commandKeys[command] {
 			var known bool
 			_, known = findKey(key)

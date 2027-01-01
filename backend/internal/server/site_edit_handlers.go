@@ -252,9 +252,8 @@ func (s *Server) updateSite(ctx context.Context, identity accounts.Identity, cli
 }
 
 // queueAfterEdit queues the job a change needs: a deploy for a new source,
-// a rebuild for new settings, a restart for a new port (only for a site
-// that was deployed and isn't stopped; a stopped site gets the port at its
-// next start).
+// a rebuild for new settings, a start for a new port, which only moves the
+// running site's port (a stopped site gets it at its next start).
 func (s *Server) queueAfterEdit(ctx context.Context, queries *store.Queries, identity accounts.Identity, site authz.Site, change siteChange, now time.Time) error {
 	var deployed bool = site.LastDeployedAt.Valid
 	switch {
@@ -263,7 +262,7 @@ func (s *Server) queueAfterEdit(ctx context.Context, queries *store.Queries, ide
 	case change.build && (deployed || site.RepoUrl.Valid):
 		return queueDeployment(ctx, queries, site.ID, identity.UserID, store.JobsActionRebuild, store.DeploymentsTriggerTypeRebuild, now)
 	case change.port && deployed && site.Status != store.SitesStatusStopped:
-		var _, err = queries.QueueJob(ctx, store.QueueJobParams{SiteID: site.ID, Action: store.JobsActionRestart, CreatedAt: now})
+		var _, err = queries.QueueJob(ctx, store.QueueJobParams{SiteID: site.ID, Action: store.JobsActionStart, CreatedAt: now})
 		return err
 	}
 	return nil

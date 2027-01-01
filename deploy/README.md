@@ -54,9 +54,10 @@ Docker restarts and also covers Docker's newer nftables backend, which has no
 `DOCKER-USER`.)
 
 1. Edit the block at the top of the file: your LAN/VPN ranges, the reverse
-   proxy's address, your DNS servers (`resolvectl status` shows them) and the
-   dashboard port.
-2. Publish site ports on the LAN address only, in `.env`:
+   proxy's address, your DNS servers (`resolvectl status` shows them), the
+   dashboard port, and `SITE_PORTS`: the same range as on *Settings*. Change
+   both together.
+2. Open site ports on the LAN address only, in `.env`:
    `AUTOHOSTER_SITE_BIND_ADDR=192.168.1.20` (this server's LAN address).
 3. Install and load it with the unit that loads it at every boot, before
    Docker starts:
@@ -168,18 +169,18 @@ ssh-keygen -lf /etc/autohoster/known_hosts      # the fingerprints to compare
 |---|---|
 | [`autohoster-firewall.service`](systemd/autohoster-firewall.service) | loads the firewall before Docker (step 5) |
 | [`autohoster-executor.service`](systemd/autohoster-executor.service) | git, builds, containers; the only process with Docker access |
+| [`autohoster-proxy.service`](systemd/autohoster-proxy.service) | the sites' ports: sends each one to the site's container; no Docker access |
 | [`autohoster-serve.service`](systemd/autohoster-serve.service) | the dashboard |
 | [`autohoster-backup.service`](systemd/autohoster-backup.service) + [`.timer`](systemd/autohoster-backup.timer) | the nightly backup (step 8) |
 
-All run as `autohoster`, start only when the NAS share and data folder are
-mounted, and are locked down (read-only system, no privileges, no devices,
+All run as `autohoster`, start only when the folders they use are mounted, and are locked down (read-only system, no privileges, no devices,
 system call filter). Only the folders each one writes are writable.
 
 ```sh
 sudo install -m 0644 deploy/systemd/autohoster-*.service deploy/systemd/autohoster-*.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now autohoster-executor autohoster-serve
-systemctl status autohoster-executor autohoster-serve
+sudo systemctl enable --now autohoster-proxy autohoster-executor autohoster-serve
+systemctl status autohoster-proxy autohoster-executor autohoster-serve
 journalctl -u autohoster-serve -f
 ```
 
@@ -201,6 +202,23 @@ ReadWritePaths=/srv/nas/sites /srv/autohoster-data
 `systemd-analyze security autohoster-serve` lists what the hardening covers.
 Run `autohoster migrate` by hand after each update, before restarting the
 units (they refuse to start on an old schema).
+
+Without `autohoster-proxy` no site is reachable, and deploys wait for it
+(*Settings* shows whether it runs). Restarting it closes every site's port for
+about a second; the other two can restart at any time.
+
+**Updating to the port proxy** (from a version before it):
+
+1. Install the new binary and run `autohoster migrate`.
+2. Put your values into the new `firewall/autohoster.nft` (new: `SITE_PORTS`
+   and `WEBHOOK_PORTS`), then install and reload it (§5).
+3. Install the units again, `daemon-reload`, `enable --now autohoster-proxy`,
+   then restart `autohoster-executor` and `autohoster-serve`.
+4. Sites keep running as they are. Each one moves behind the proxy at its next
+   deploy or restart, with one last short gap.
+
+Behind the proxy a site sees the visitor's address in `X-Forwarded-For` only,
+no longer as the connection's own address.
 
 ## 8. Backups
 

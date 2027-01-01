@@ -86,8 +86,8 @@ the systemd unit in [`deploy/systemd/`](../systemd/) runs it the same way
 
 | Object | Name | Notes |
 |---|---|---|
-| Image | `site-<id>:<commit>` or `site-<id>:local-<time>` | newest 3 kept per site |
-| Container | `site-<id>` | `cap-drop ALL`, `no-new-privileges`, CPU/memory/PID limits from `.env`, read-only root (except Custom Dockerfile), runs as uid 10001 (nginx: 101) |
+| Image | `site-<id>:<commit>-<deployment>` or `site-<id>:local-<time>` | newest 3 kept per site |
+| Container | `site-<id>` (`site-<id>-next` during a deploy) | published on loopback only (127.64.0.0/10, port 1000) for the port proxy, `cap-drop ALL`, `no-new-privileges`, CPU/memory/PID limits from `.env`, read-only root (except Custom Dockerfile), runs as uid 10001 (nginx: 101) |
 | Network | `ahs-<id>` | one per site, no traffic between containers; its bridge interface has the same name, so the firewall (`deploy/firewall/`) matches every site with `ahs-*` |
 | Network | `autohoster-build` | the RUN steps of every build; bridge `ahs-build`, so builds get the same firewall rules as sites |
 | Bind mount | `AUTOHOSTER_DATA_ROOT/<id>` → `/data` | the site's persistent data |

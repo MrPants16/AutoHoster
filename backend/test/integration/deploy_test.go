@@ -29,6 +29,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/dockerapi"
 	"github.com/mrpants16/autohoster/backend/internal/executor"
 	"github.com/mrpants16/autohoster/backend/internal/gitops"
+	"github.com/mrpants16/autohoster/backend/internal/portproxy"
 	siteruntime "github.com/mrpants16/autohoster/backend/internal/runtime"
 	"github.com/mrpants16/autohoster/backend/internal/sitedata"
 	"github.com/mrpants16/autohoster/backend/internal/sitefs"
@@ -97,6 +98,8 @@ type deployEnv struct {
 	pipeline *executor.Pipeline
 	docker   *dockerapi.Client
 	created  []uint64
+	// stopProxy stops the running port proxy.
+	stopProxy func()
 }
 
 func newDeployEnv(t *testing.T) *deployEnv {
@@ -146,19 +149,54 @@ func newDeployEnv(t *testing.T) *deployEnv {
 	env.pipeline = &executor.Pipeline{
 		DB: runtimeDB,
 		Docker: siteruntime.NewDocker(client, siteruntime.Limits{
-			MemoryBytes: 256 << 20, NanoCPUs: 1e9, Pids: 128, BuildMemoryBytes: 1 << 30, BindAddr: netip.IPv4Unspecified(),
+			MemoryBytes: 256 << 20, NanoCPUs: 1e9, Pids: 128, BuildMemoryBytes: 1 << 30,
 		}),
-		Sites: sites, Data: data,
+		Routes: portproxy.Routes{DB: runtimeDB},
+		Sites:  sites, Data: data,
 		Git:           gitops.Runner{CAFile: caFile, Timeout: time.Minute},
 		Logger:        slog.New(slog.NewTextHandler(testLogWriter{t: t}, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		Now:           time.Now,
 		BuildTimeout:  5 * time.Minute,
 		HealthTimeout: 20 * time.Second,
-		HealthHost:    "127.0.0.1",
 		MaxAttempts:   1,
 	}
 	t.Cleanup(env.cleanup)
+	env.startProxy()
 	return env
+}
+
+// startProxy runs the port proxy until the test ends or stopProxy.
+func (e *deployEnv) startProxy() {
+	e.t.Helper()
+	var proxy *portproxy.Proxy
+	var err error
+	proxy, err = portproxy.New(portproxy.Options{DB: e.runtime, BindAddr: netip.IPv4Unspecified(), Logger: e.pipeline.Logger})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithCancel(context.Background())
+	var done chan struct{} = make(chan struct{})
+	go func() {
+		defer close(done)
+		if runErr := proxy.Run(ctx); runErr != nil {
+			e.t.Errorf("port proxy: %v", runErr)
+		}
+	}()
+	e.stopProxy = func() {
+		cancel()
+		<-done
+	}
+	e.t.Cleanup(e.stopProxy)
+	// The pipeline needs its first report.
+	var deadline time.Time = time.Now().Add(10 * time.Second)
+	for e.pipeline.Routes.Ready(ctx) != nil {
+		if time.Now().After(deadline) {
+			e.t.Fatal("the port proxy didn't start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // startGitServer serves bare repositories over https (git http-backend).
@@ -323,6 +361,24 @@ func get(t *testing.T, port int, path string) (int, string) {
 	var body []byte
 	body, _ = io.ReadAll(response.Body)
 	return response.StatusCode, string(body)
+}
+
+// waitClosed waits until nothing answers on a port (the proxy closes it
+// within a moment).
+func waitClosed(t *testing.T, port int) {
+	t.Helper()
+	var deadline time.Time = time.Now().Add(5 * time.Second)
+	for {
+		var status, _ = get(t, port, "/")
+		if status == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("port %d still answers: %d", port, status)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func (e *deployEnv) siteRow(id uint64) store.GetSiteForExecutorRow {
@@ -572,7 +628,7 @@ func TestUpdatesAndControls(t *testing.T) {
 	_, _ = env.runtime.Exec(`UPDATE sites SET site_type = 'static', type_config = '{}', health_check_path = '/missing' WHERE id = ?`, id)
 	env.pipeline.HealthTimeout = 3 * time.Second
 	err = env.run(id, store.JobsActionRebuild)
-	if err == nil || !strings.Contains(err.Error(), "previous version is running again") {
+	if err == nil || !strings.Contains(err.Error(), "the previous version keeps running") {
 		t.Errorf("unhealthy deploy: %v", err)
 	}
 	if status, body := get(t, port, "/"); status != http.StatusOK || body != "v2" {
@@ -585,9 +641,7 @@ func TestUpdatesAndControls(t *testing.T) {
 	if err = env.run(id, store.JobsActionStop); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := get(t, port, "/"); status != 0 {
-		t.Errorf("still answering after stop: %d", status)
-	}
+	waitClosed(t, port)
 	if row := env.siteRow(id); row.Status != store.SitesStatusStopped {
 		t.Errorf("status after stop: %s", row.Status)
 	}
@@ -604,18 +658,20 @@ func TestUpdatesAndControls(t *testing.T) {
 		t.Errorf("status after restart: %s", row.Status)
 	}
 
-	// The admin moved the site to another port: restart recreates the container there.
+	// The admin moved the site to another port: the same container goes on there.
+	var before string = env.siteRow(id).ContainerID.String
 	var newPort int = freePort(t)
 	_, _ = env.runtime.Exec(`UPDATE sites SET host_port = ? WHERE id = ?`, newPort, id)
-	if err = env.run(id, store.JobsActionRestart); err != nil {
-		t.Fatalf("restart after port change: %v", err)
+	if err = env.run(id, store.JobsActionStart); err != nil {
+		t.Fatalf("start after port change: %v", err)
+	}
+	if after := env.siteRow(id).ContainerID.String; after != before {
+		t.Errorf("the port change replaced the container")
 	}
 	if _, body := get(t, newPort, "/"); body != "v2" {
 		t.Errorf("not on the new port: %q", body)
 	}
-	if status, _ := get(t, port, "/"); status != 0 {
-		t.Errorf("old port still answers: %d", status)
-	}
+	waitClosed(t, port)
 	// Without the NAS mounted, a deploy refuses to run (and may be retried).
 	var sitesPath string = env.sites.Path()
 	if err = os.Remove(filepath.Join(sitesPath, sitefs.Marker)); err != nil {

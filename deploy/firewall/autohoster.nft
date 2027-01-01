@@ -6,8 +6,8 @@
 #      internet, and nothing on your side: not this server (dashboard,
 #      MySQL, the Docker socket proxy, SSH), not your LAN or NAS, not each
 #      other. Only DNS to the resolvers below is let through.
-#   2. New connections into a site container only come from your reverse
-#      proxy (site_clients).
+#   2. The sites' ports only answer your reverse proxy (site_clients), and
+#      nobody reaches a container past the port proxy.
 #   3. The dashboard port only answers your LAN/VPN (dashboard_clients);
 #      MySQL and the Docker API only answer this machine.
 #
@@ -27,6 +27,9 @@ define DASHBOARD_CLIENTS_V4 = { 192.168.1.0/24, 10.8.0.0/24 }
 # Your reverse proxy's addresses: the only ones that may open the sites'
 # ports. (A proxy on this same machine needs no entry.)
 define SITE_CLIENTS_V4 = { 192.168.1.10 }
+# The port range on the dashboard's Settings page. `autohoster proxy` opens
+# these ports. Keep both the same: a site port outside is not protected.
+define SITE_PORTS = 8100-8199
 # The DNS servers Docker forwards the containers' lookups to (your router
 # or Pi-hole; see `resolvectl status`). DNS to them is the one way through
 # to your network.
@@ -102,6 +105,8 @@ table inet autohoster {
 		tcp dport $DASHBOARD_PORTS ip saddr != @dashboard_clients_v4 counter drop
 		tcp dport $DASHBOARD_PORTS ip6 saddr != @dashboard_clients_v6 counter drop
 		tcp dport $WEBHOOK_PORTS jump to_webhooks
+		tcp dport $SITE_PORTS ip saddr != @site_clients_v4 counter drop
+		tcp dport $SITE_PORTS ip6 saddr != @site_clients_v6 counter drop
 	}
 
 	chain to_webhooks {

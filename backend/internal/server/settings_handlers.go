@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mrpants16/autohoster/backend/internal/portproxy"
 	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
 )
@@ -42,6 +43,11 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 			view.Start = strconv.FormatUint(uint64(overview.Range.Start), 10)
 			view.End = strconv.FormatUint(uint64(overview.Range.End), 10)
 		}
+	}
+	view.ProxyAlive, err = portproxy.Alive(r.Context(), s.options.Queries)
+	if err != nil {
+		s.renderError(w, r, http.StatusInternalServerError, err)
+		return
 	}
 	var denied []string
 	for _, port := range overview.Denied {
@@ -122,7 +128,7 @@ func (s *Server) handleReassignPorts(w http.ResponseWriter, r *http.Request) {
 		for _, move := range moves {
 			view.Moved = append(view.Moved, components.PortSiteRow{
 				Name: move.Site.Name, Owner: move.Site.Owner, Port: move.Site.Port,
-				NewPort: move.NewPort, RestartQueued: move.RestartQueued,
+				NewPort: move.NewPort, MoveQueued: move.MoveQueued,
 			})
 		}
 		// The form shows the saved range again.

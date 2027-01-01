@@ -10,7 +10,7 @@ import "github.com/a-h/templ"
 import templruntime "github.com/a-h/templ/runtime"
 
 // SiteEdit is the "Edit site" form: the same fields as when hosting it,
-// except the folder. Saving queues a restart (port) or a rebuild (type or
+// except the folder. Saving queues a start (port) or a rebuild (type or
 // settings) when needed.
 func SiteEdit(page Page, view SiteEditView) templ.Component {
 	return templruntime.GeneratedTemplate(func(templ_7745c5c3_Input templruntime.GeneratedComponentInput) (templ_7745c5c3_Err error) {
@@ -200,7 +200,7 @@ func SiteEdit(page Page, view SiteEditView) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "\" min=\"1024\" max=\"65535\" required> <span class=\"field-hint\">A new port restarts the site on it. Update your reverse proxy afterwards.</span></label>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 16, "\" min=\"1024\" max=\"65535\" required> <span class=\"field-hint\">The site moves to the new port without a restart; the old one closes. Update your reverse proxy afterwards.</span></label>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

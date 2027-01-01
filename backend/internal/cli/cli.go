@@ -71,6 +71,8 @@ Usage:
 Commands:
   serve           Run the dashboard (has no Docker access)
   executor        Run the job executor (the only process with Docker access)
+  proxy           Run the port proxy: it owns the sites' ports and sends each
+                  one to the site's current container (no Docker access)
   accounts-sql    Print the SQL that creates the MySQL database and accounts
                   (run once: autohoster accounts-sql | sudo mysql)
   migrate         Create or update the tables and the runtime account's grants
@@ -135,6 +137,8 @@ func Run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer,
 		return application.runServe(ctx, commandArgs)
 	case "executor":
 		return application.runExecutor(ctx, commandArgs)
+	case "proxy":
+		return application.runProxy(ctx, commandArgs)
 	case "accounts-sql":
 		return application.runAccountsSQL(commandArgs)
 	case "migrate":

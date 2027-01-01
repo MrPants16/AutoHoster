@@ -531,11 +531,33 @@ Decided here:
 Left for later: `.zip` upload; GitLab's and Bitbucket's own webhook formats (their sites
 are polled).
 
-## Phase 3 — Zero downtime
+## Phase 3 — Zero downtime ✔
 
-- [ ] Built-in port proxy per site (stable public port, container on an internal port)
-- [ ] Blue-green deploy: start new, health check, switch, stop old
-- [ ] One-click rollback to a kept image
+- [x] Built-in port proxy per site: `autohoster proxy` (`internal/portproxy`), a process
+      of its own, owns the public ports; containers listen on loopback addresses only
+- [x] Blue-green deploy: start new, health check, switch, let running requests finish
+      (up to 30 s), stop old. The same when limits or variables changed
+- [x] One-click rollback to a kept image (the newest 3 healthy deployments)
+
+Decided here:
+- **HTTP, not raw TCP:** the proxy switches per request, so a reverse proxy's open
+  connections move to the new version too. WebSockets and event streams work; cleartext
+  HTTP/2 (gRPC) and other protocols don't.
+- **Routes go through MySQL** (`proxy_routes`), like the jobs. The proxy keeps its routes
+  when MySQL stops answering, but needs MySQL to start.
+- **Two containers run for a moment** during a switch: up to twice the site's memory, and
+  both use the same `/data`.
+- **A rollback changes the code only.** Data, variables, limits and type settings stay as
+  they are now. The poller leaves a rolled-back site alone until there is a new commit.
+- **Restart still restarts the container in place** (a short gap) unless its limits or
+  variables changed. A port change moves the port without a restart.
+- **Containers from before this phase** keep their own port until the site's next deploy,
+  start or restart, which has one short gap.
+
+**Done when:** visitors see no error during a deploy. ✔ `TestDeploysWithoutDowntime`:
+about 6 000 requests during an update, a failed update, a limits change and a rollback,
+none failed. **You:** install the new unit and firewall file on the server
+([`deploy/README.md`](deploy/README.md) §5 and §7, "Updating to the port proxy").
 
 ## Phase 4 — More runtimes
 

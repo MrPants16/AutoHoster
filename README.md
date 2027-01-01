@@ -49,13 +49,18 @@ forwards each domain to the site's port.
  Git host ──webhook/poll──▶ autohoster serve ──jobs (MySQL)──▶ autohoster executor ──▶ Docker
                             (HTMX dashboard)                    (git, build, run)        │
                                     │                                  │               site containers
-                                  MySQL                       NAS (NFS): hosted/<site>   on ports 8100–…
+                                  MySQL                       NAS (NFS): hosted/<site>        ▲
+                                                                                              │
+ Visitors ──▶ your reverse proxy ──▶ autohoster proxy (ports 8100–…) ─────────────────────────┘
 ```
 
 - **`autohoster serve`**: the web dashboard and webhook receiver. It never touches
   Docker; every button just queues a job.
 - **`autohoster executor`**: the only process with Docker access. It runs the jobs
   (clone, build, start, stop), checks health and collects usage numbers.
+- **`autohoster proxy`**: owns the sites' ports and sends each one to the site's current
+  container. A deploy starts the new version next to the old one and switches over when it
+  is healthy, so visitors notice nothing.
 - **Site source folders** live side by side on a NAS (`hosted/this`, `hosted/that`,
   …), mounted over NFS. Docker images, persistent site data and MySQL stay on the
   AutoHoster server's local disk.
@@ -161,7 +166,7 @@ Each step has its own guide with the exact commands:
 5. **Firewall:** the nftables rules and their check script (§5). Run
    `deploy/firewall/verify.sh` before hosting anyone's site.
 6. **TLS** for the dashboard: built in, or through your proxy (§6).
-7. **systemd:** `autohoster-serve`, `autohoster-executor`, the firewall unit and the
+7. **systemd:** `autohoster-proxy`, `autohoster-serve`, `autohoster-executor`, the firewall unit and the
    nightly backup timer (§7–8).
 8. **First account:** run `autohoster invite create --label me` and open the link. Set
    a password and scan the 2FA code. Then make yourself admin with one SQL statement
@@ -173,7 +178,8 @@ Each step has its own guide with the exact commands:
     it.
 
 To update, build the new binary, replace `/usr/local/bin/autohoster`, run
-`autohoster migrate`, and restart both services. Read [`SECURITY.md`](SECURITY.md)
+`autohoster migrate`, and restart `autohoster-serve` and `autohoster-executor`. Restarting
+`autohoster-proxy` closes every site's port for about a second, so do that at a quiet time. Read [`SECURITY.md`](SECURITY.md)
 for what AutoHoster protects against and what it doesn't.
 
 ---
@@ -192,6 +198,7 @@ make dev-db-accounts                     # database + AutoHoster's two MySQL acc
 make test-integration                    # database tests against a throwaway MySQL (Docker)
 ./bin/autohoster serve                   # the dashboard on AUTOHOSTER_LISTEN_ADDR
 ./bin/autohoster executor                # builds and runs the sites (needs Docker, see below)
+./bin/autohoster proxy                   # opens the sites' ports
 ./bin/autohoster invite create --label me   # one-time sign-up link for the first account
 ```
 
@@ -205,7 +212,8 @@ address (buttons and forms only work from the origin in `AUTOHOSTER_BASE_URL`).
 root contains the marker file `.autohoster-root`
 ([`deploy/storage/README.md`](deploy/storage/README.md) sets up the site folders on a real
 server). The executor needs Docker behind docker-socket-proxy
-([`deploy/docker/README.md`](deploy/docker/README.md)). After changing a `.templ` file or a
+([`deploy/docker/README.md`](deploy/docker/README.md)), and `./bin/autohoster proxy` running
+next to it. After changing a `.templ` file or a
 query, run `make generate` and commit the generated code.
 
 For the real server (firewall, TLS, systemd units, nightly encrypted backups and the

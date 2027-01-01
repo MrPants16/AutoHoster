@@ -30,6 +30,8 @@ version (`autohoster version`). Only the latest release gets fixes.
 - **`serve` → executor:** only through the `jobs` table; the executor checks each
   job again against the database.
 - **Executor → Docker:** a socket proxy that allows only the calls it needs.
+- **Port proxy → site containers:** the proxy owns the public site ports. It has no Docker
+  access and refuses any target that isn't a loopback address.
 - **Site containers → everything else:** one network per site, user-namespace
   remapping, all capabilities dropped, resource limits and an egress firewall.
 
@@ -86,6 +88,8 @@ explicit).
   uses what).
 - **The data folder** has no quota yet: a site can fill `AUTOHOSTER_DATA_ROOT`. The
   profile page shows each site's data size.
+- **Programs on the server itself** can reach a site's container directly on its loopback
+  address, past the firewall. Containers and other machines can't.
 - **Variables in the container:** the site's own code can read and print them (into its
   log, which its owner sees), and root on the server can read them with `docker inspect`.
 - **Git probing from the server:** the "Check" and "Suggest" buttons run git on the

@@ -119,6 +119,9 @@ var commandKeys map[Command][]string = map[Command][]string{
 		KeySiteBindAddr, KeySiteMemoryMB, KeySiteCPUs, KeySitePids, KeyBuildMemoryMB, KeyBuildTimeoutMin,
 		KeyHealthTimeoutSec, KeyMonitorIntervalSec, KeyMetricsRetentionDays, KeyGitCAFile, KeyGitKnownHostsFile, KeyLogLevel, KeyLogFormat,
 	},
+	CommandProxy: {
+		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile, KeySiteBindAddr, KeyLogLevel, KeyLogFormat,
+	},
 	CommandMigrate: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS, KeyDBTLSCAFile,
 		KeyLogLevel, KeyLogFormat,

@@ -1,8 +1,8 @@
 -- Deployments and their build logs (PLANNING.md §5).
 
 -- name: CreateDeployment :execlastid
-INSERT INTO deployments (site_id, commit_sha, commit_msg, trigger_type, triggered_by, status, created_at)
-VALUES (sqlc.arg(site_id), sqlc.narg(commit_sha), sqlc.narg(commit_msg), sqlc.arg(trigger_type), sqlc.narg(triggered_by), 'queued', sqlc.arg(created_at));
+INSERT INTO deployments (site_id, commit_sha, commit_msg, trigger_type, triggered_by, status, artifact_ref, created_at)
+VALUES (sqlc.arg(site_id), sqlc.narg(commit_sha), sqlc.narg(commit_msg), sqlc.arg(trigger_type), sqlc.narg(triggered_by), 'queued', sqlc.narg(artifact_ref), sqlc.arg(created_at));
 
 -- name: GetDeployment :one
 SELECT id, site_id, commit_sha, commit_msg, trigger_type, triggered_by, status, artifact_ref, error,
@@ -39,7 +39,7 @@ FROM deployments WHERE site_id = ? ORDER BY id DESC LIMIT ? OFFSET ?;
 -- name: GetSiteDeployment :one
 -- A deployment, only if it belongs to the given site (the routes load the
 -- site with authz first, then the deployment through this).
-SELECT id, commit_sha, commit_msg, trigger_type, status, error, started_at, finished_at, created_at
+SELECT id, commit_sha, commit_msg, trigger_type, status, artifact_ref, error, started_at, finished_at, created_at
 FROM deployments WHERE id = ? AND site_id = ?;
 
 -- name: LatestHealthyArtifact :one
@@ -54,3 +54,21 @@ ORDER BY id DESC LIMIT 1;
 -- executor that died). Newer ones are still waiting for their turn.
 UPDATE deployments SET status = 'failed', error = sqlc.arg(error), finished_at = sqlc.arg(now)
 WHERE site_id = sqlc.arg(site_id) AND status IN ('queued', 'building', 'starting') AND id < sqlc.arg(before_id);
+
+-- name: LatestHealthyDeployment :one
+-- The deployment a site runs (or ran last).
+SELECT id, artifact_ref FROM deployments WHERE site_id = ? AND status = 'healthy' ORDER BY id DESC LIMIT 1;
+
+-- name: NewestArtifacts :many
+-- The images of the newest healthy deployments, for rollback. Two
+-- deployments of the same image count once.
+SELECT artifact_ref FROM deployments
+WHERE site_id = ? AND status = 'healthy' AND artifact_ref IS NOT NULL
+GROUP BY artifact_ref ORDER BY MAX(id) DESC LIMIT ?;
+
+-- name: ClearOldArtifacts :exec
+-- Deployments whose image was deleted can't be rolled back to. Unfinished
+-- ones keep theirs.
+UPDATE deployments SET artifact_ref = NULL
+WHERE site_id = sqlc.arg(site_id) AND artifact_ref IS NOT NULL AND status IN ('healthy', 'failed')
+  AND artifact_ref NOT IN (sqlc.slice(kept));

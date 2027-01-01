@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -32,10 +33,39 @@ func (q *Queries) AddDeployLog(ctx context.Context, arg AddDeployLogParams) erro
 	return err
 }
 
+const clearOldArtifacts = `-- name: ClearOldArtifacts :exec
+UPDATE deployments SET artifact_ref = NULL
+WHERE site_id = ? AND artifact_ref IS NOT NULL AND status IN ('healthy', 'failed')
+  AND artifact_ref NOT IN (/*SLICE:kept*/?)
+`
+
+type ClearOldArtifactsParams struct {
+	SiteID uint64
+	Kept   []sql.NullString
+}
+
+// Deployments whose image was deleted can't be rolled back to. Unfinished
+// ones keep theirs.
+func (q *Queries) ClearOldArtifacts(ctx context.Context, arg ClearOldArtifactsParams) error {
+	query := clearOldArtifacts
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.SiteID)
+	if len(arg.Kept) > 0 {
+		for _, v := range arg.Kept {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:kept*/?", strings.Repeat(",?", len(arg.Kept))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:kept*/?", "NULL", 1)
+	}
+	_, err := q.db.ExecContext(ctx, query, queryParams...)
+	return err
+}
+
 const createDeployment = `-- name: CreateDeployment :execlastid
 
-INSERT INTO deployments (site_id, commit_sha, commit_msg, trigger_type, triggered_by, status, created_at)
-VALUES (?, ?, ?, ?, ?, 'queued', ?)
+INSERT INTO deployments (site_id, commit_sha, commit_msg, trigger_type, triggered_by, status, artifact_ref, created_at)
+VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)
 `
 
 type CreateDeploymentParams struct {
@@ -44,6 +74,7 @@ type CreateDeploymentParams struct {
 	CommitMsg   sql.NullString
 	TriggerType DeploymentsTriggerType
 	TriggeredBy *uint64
+	ArtifactRef sql.NullString
 	CreatedAt   time.Time
 }
 
@@ -55,6 +86,7 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 		arg.CommitMsg,
 		arg.TriggerType,
 		arg.TriggeredBy,
+		arg.ArtifactRef,
 		arg.CreatedAt,
 	)
 	if err != nil {
@@ -138,7 +170,7 @@ func (q *Queries) GetDeployment(ctx context.Context, id uint64) (Deployment, err
 }
 
 const getSiteDeployment = `-- name: GetSiteDeployment :one
-SELECT id, commit_sha, commit_msg, trigger_type, status, error, started_at, finished_at, created_at
+SELECT id, commit_sha, commit_msg, trigger_type, status, artifact_ref, error, started_at, finished_at, created_at
 FROM deployments WHERE id = ? AND site_id = ?
 `
 
@@ -153,6 +185,7 @@ type GetSiteDeploymentRow struct {
 	CommitMsg   sql.NullString
 	TriggerType DeploymentsTriggerType
 	Status      DeploymentsStatus
+	ArtifactRef sql.NullString
 	Error       sql.NullString
 	StartedAt   sql.NullTime
 	FinishedAt  sql.NullTime
@@ -170,6 +203,7 @@ func (q *Queries) GetSiteDeployment(ctx context.Context, arg GetSiteDeploymentPa
 		&i.CommitMsg,
 		&i.TriggerType,
 		&i.Status,
+		&i.ArtifactRef,
 		&i.Error,
 		&i.StartedAt,
 		&i.FinishedAt,
@@ -191,6 +225,23 @@ func (q *Queries) LatestHealthyArtifact(ctx context.Context, siteID uint64) (sql
 	var artifact_ref sql.NullString
 	err := row.Scan(&artifact_ref)
 	return artifact_ref, err
+}
+
+const latestHealthyDeployment = `-- name: LatestHealthyDeployment :one
+SELECT id, artifact_ref FROM deployments WHERE site_id = ? AND status = 'healthy' ORDER BY id DESC LIMIT 1
+`
+
+type LatestHealthyDeploymentRow struct {
+	ID          uint64
+	ArtifactRef sql.NullString
+}
+
+// The deployment a site runs (or ran last).
+func (q *Queries) LatestHealthyDeployment(ctx context.Context, siteID uint64) (LatestHealthyDeploymentRow, error) {
+	row := q.db.QueryRowContext(ctx, latestHealthyDeployment, siteID)
+	var i LatestHealthyDeploymentRow
+	err := row.Scan(&i.ID, &i.ArtifactRef)
+	return i, err
 }
 
 const listDeployLogs = `-- name: ListDeployLogs :many
@@ -293,6 +344,42 @@ func (q *Queries) ListDeploymentsForSite(ctx context.Context, arg ListDeployment
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const newestArtifacts = `-- name: NewestArtifacts :many
+SELECT artifact_ref FROM deployments
+WHERE site_id = ? AND status = 'healthy' AND artifact_ref IS NOT NULL
+GROUP BY artifact_ref ORDER BY MAX(id) DESC LIMIT ?
+`
+
+type NewestArtifactsParams struct {
+	SiteID uint64
+	Limit  int32
+}
+
+// The images of the newest healthy deployments, for rollback. Two
+// deployments of the same image count once.
+func (q *Queries) NewestArtifacts(ctx context.Context, arg NewestArtifactsParams) ([]sql.NullString, error) {
+	rows, err := q.db.QueryContext(ctx, newestArtifacts, arg.SiteID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []sql.NullString{}
+	for rows.Next() {
+		var artifact_ref sql.NullString
+		if err := rows.Scan(&artifact_ref); err != nil {
+			return nil, err
+		}
+		items = append(items, artifact_ref)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

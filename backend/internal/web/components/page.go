@@ -385,8 +385,8 @@ type PortSiteRow struct {
 	Owner   string
 	Port    uint16
 	NewPort uint16
-	// RestartQueued is set after a reassign for sites that weren't stopped.
-	RestartQueued bool
+	// MoveQueued is set after a reassign for sites that weren't stopped.
+	MoveQueued bool
 }
 
 // SettingsView is the admin Settings page.
@@ -412,6 +412,8 @@ type SettingsView struct {
 	// Moved lists the sites a reassign just moved.
 	Moved  []PortSiteRow
 	Limits LimitsView
+	// ProxyAlive is false when the port proxy has stopped reporting.
+	ProxyAlive bool
 }
 
 // LimitsView is the admin's limits for every site, as form values.

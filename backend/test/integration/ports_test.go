@@ -223,7 +223,7 @@ func TestSettingsPageAndReassign(t *testing.T) {
 	env.expectRange(t, 8100, 8149)
 	env.expectPort(t, blog, 8101)
 
-	// Reassign: both move, only the running one gets a restart.
+	// Reassign: both move, only the running one gets a job.
 	page = adminTab.post("/admin/settings/port-range/reassign", url.Values{"start": {"8200"}, "end": {"8299"}})
 	expect(t, "reassign", page, http.StatusOK, "", "Sites moved to the new range")
 	env.expectRange(t, 8200, 8299)
@@ -233,7 +233,7 @@ func TestSettingsPageAndReassign(t *testing.T) {
 	var jobs []store.ListJobsForSiteRow
 	var err error
 	jobs, err = queries.ListJobsForSite(context.Background(), blog)
-	if err != nil || len(jobs) != 1 || jobs[0].Action != store.JobsActionRestart || jobs[0].Status != store.JobsStatusPending {
+	if err != nil || len(jobs) != 1 || jobs[0].Action != store.JobsActionStart || jobs[0].Status != store.JobsStatusPending {
 		t.Errorf("blog's jobs: %+v, %v", jobs, err)
 	}
 	jobs, err = queries.ListJobsForSite(context.Background(), shop)
