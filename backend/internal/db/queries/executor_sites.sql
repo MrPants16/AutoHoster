@@ -4,7 +4,7 @@
 -- name: GetSiteForExecutor :one
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, host_port,
        data_mount_path, container_port, health_check_path, status, stopped_by_admin, container_id,
-       deployed_sha, archived_at
+       deployed_sha, archived_at, deploy_key, env_vars
 FROM sites WHERE id = ?;
 
 -- name: SetSiteStatus :exec

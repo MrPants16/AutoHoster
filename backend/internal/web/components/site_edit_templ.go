@@ -101,14 +101,14 @@ func SiteEdit(page Page, view SiteEditView) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if view.HasRepo {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "<label class=\"field\"><span class=\"field-label\">Repository URL</span> <input class=\"field-input\" type=\"url\" name=\"repoUrl\" value=\"")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 7, "<label class=\"field\"><span class=\"field-label\">Repository URL</span> <input class=\"field-input\" type=\"text\" inputmode=\"url\" name=\"repoUrl\" value=\"")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var6 string
 				templ_7745c5c3_Var6, templ_7745c5c3_Err = templruntime.NewAttributeExpression(view.Values.RepoURL).Resolve(ctx)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `site_edit.templ`, Line: 20, Col: 86}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `site_edit.templ`, Line: 20, Col: 103}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var6)
 				if templ_7745c5c3_Err != nil {
@@ -423,6 +423,10 @@ func hasAdvancedError(errors map[string]string) bool {
 		return true
 	}
 	_, ok = errors["dataMountPath"]
+	if ok {
+		return true
+	}
+	_, ok = errors["pollInterval"]
 	return ok
 }
 

@@ -246,8 +246,7 @@ account can't be changed from the dashboard).
 ### `GET /sites/new/type-fields?siteType={siteType}` — `user`
 Fragment with the settings for one site type, pre-filled with defaults.
 `siteType`: `static` \| `python_gunicorn` \| `python_uvicorn` \| `nodejs` \| `php` \|
-`custom_dockerfile` \| `compose`. `php` and `compose` are not available yet (Phase 2 and
-4): `422`.
+`custom_dockerfile` \| `compose`. `compose` is not available yet (Phase 4): `422`.
 
 ### `POST /sites/new/check/{field}` — `user` · rate-limited
 Live check of one field while typing. `{field}`: `repoUrl` \| `name` \| `folderName` \|
@@ -257,7 +256,7 @@ can depend on each other.
 Returns a fragment with "✔ …" (e.g. "reachable · branch main", "next free port 8106")
 or the error. `repoUrl` runs `git ls-remote` (15 s timeout, stricter rate limit:
 20/min per account; the other checks 120/min). `ssh://` and `git@host:path` URLs are
-refused until deploy keys exist (Phase 2).
+checked with the form's deploy key (`draftKeyId`).
 
 ### `POST /sites/new/check` — `user`
 Runs **all** checks on the whole form.
@@ -266,10 +265,18 @@ Runs **all** checks on the whole form.
 - **Errors:** `422` fragment listing the errors · `403` site limit reached / new sites
   blocked · `429` rate limit.
 
-### `POST /sites/new/deploy-key` — `user` · Phase 2
+### `POST /sites/new/deploy-key` — `user` · rate-limited
 Generates an Ed25519 key pair for a private repo **before** the site exists.
 Returns a fragment with the **public** key and a hidden `draftKeyId`. The private key is
-kept encrypted server-side for 1 hour, bound to the session.
+kept encrypted server-side for 1 hour, bound to the account, and moves to the site when
+it is created.
+
+### `POST /sites/new/suggest-type` — `user` · rate-limited
+Looks at the repository's file list (a clone without file contents, thrown away
+afterwards; 15 s and 64 MiB at most) and at its `Dockerfile`, `package.json` and
+`requirements.txt`. Body: the whole form. Returns a fragment with the site type dropdown
+and its settings: pre-filled with the suggestion and the reason for it, or unchanged with
+the reason there is none. Shares the 20/min limit of the repository check.
 
 ### `POST /sites` — `user`
 Creates the site. All checks run again inside one transaction (site limit, block flag,
@@ -279,7 +286,7 @@ names, folder, port lock).
 |---|---|---|---|
 | `confirmToken` | string | yes | from `POST /sites/new/check`, values must match (HMAC over the account id, every form value and the resolved port and branch) |
 | `confirmedPort` · `confirmedBranch` | string | yes | hidden, from the confirmation: the port and branch that were checked |
-| `repoUrl` | string | no | empty = no repo; else public `https://` (Phase 2: `ssh://`, `git@host:path` with a deploy key), no password in the URL, ≤ 512 chars, reachable |
+| `repoUrl` | string | no | empty = no repo; else public `https://`, or `ssh://` / `git@host:path` with a deploy key; no password in the URL, ≤ 512 chars, reachable |
 | `name` | string | yes | 1–64 chars, letters/digits/space/`-`/`_`, unique per owner |
 | `folderName` | string | yes | `^[a-z0-9][a-z0-9-]{0,62}$`, unique on the NAS, NAS mounted |
 | `port` | int | no | empty = auto; else inside the range, free, not deny-listed |
@@ -289,7 +296,8 @@ names, folder, port lock).
 | `healthCheckPath` | string | no | starts with `/`, ≤ 255 chars, default `/` |
 | `dataMountPath` | string | no | absolute container path, default `/data` |
 | `autoDeploy` | bool | no | default `true`; forced `false` without repo |
-| `draftKeyId` | string | no | Phase 2, private repos |
+| `pollInterval` | string | no | seconds between looks for new commits: `60`, `300` (default), `900`, `3600`; `0` = never (webhook only). Only used with `autoDeploy` |
+| `draftKeyId` | string | no | from `POST /sites/new/deploy-key`; needed for an SSH address, ignored for https |
 
 Type settings (only the ones for the chosen type are read):
 
@@ -347,13 +355,15 @@ Fragment: the Dockerfile that is built (generated or custom), escaped, in a `<pr
 ### `GET /sites/{siteId}/edit` — `user`
 Edit form: same fields as create, `folderName` read-only.
 
-### `POST /sites/{siteId}` — `user` (+ `reauth` when changing repo URL, branch or deploy key)
+### `POST /sites/{siteId}` — `user` (+ `reauth` when changing repo URL or branch)
 Updates the site (plain form post). Same fields and rules as `POST /sites`, minus
 `folderName` and `confirmToken`; `port` is required and `branch` is required for sites
 with a repository.
 - Repository URL or branch change → deploy queued. Site type / type settings / health
   path / data path change → rebuild queued (if the site was ever deployed). Port change
   → restart queued (if deployed and not stopped).
+- Changing to an SSH address needs the site's deploy key first (`422`; see *Automatic
+  deploys* below).
 - Adding a repository to a site without one, or removing it, is **not possible yet**
   (`422`).
 - `303` to `/sites/{siteId}?notice=saved` · `401` password needed · `409` port taken,
@@ -407,20 +417,24 @@ lines to `container_logs`. Lines are deleted 5 min after nobody watches and afte
 the latest; at most 5 000 per site and 100 a second are kept. Shares the limit of 8
 streams per account with the build logs.
 
-### Env vars — Phase 2, `user` + `reauth`
+### Env vars — `user` + `reauth`
 
-| Route | Input | Returns |
-|---|---|---|
-| `GET /sites/{siteId}/env` | — | Fragment: variable **names only** |
-| `POST /sites/{siteId}/env` | `name` (`^[A-Z_][A-Z0-9_]{0,63}$`), `value` (≤ 4 KiB) | Fragment with updated name list; value encrypted, never returned; restart offered |
-| `POST /sites/{siteId}/env/delete` | `name` | Fragment with updated name list |
+| Route | Access | Input | Returns |
+|---|---|---|---|
+| `GET /sites/{siteId}/env` | user + reauth | `done` (notice) | Page: variable **names only**, a form to add one, the site's buttons |
+| `POST /sites/{siteId}/env` | user + reauth | `name` (`^[A-Z_][A-Z0-9_]{0,63}$`, not `PORT`), `value` (≤ 4 KiB) | `303` → `/env?done=set`; `422` page with the error. Value encrypted, never returned |
+| `POST /sites/{siteId}/env/delete` | user + reauth | `name` | `303` → `/env?done=delete`; `422` unknown name |
 
-### Webhook & deploy key — Phase 2, `user` + `reauth`
+At most 100 variables per site. The container gets them when it is created, so a change
+works after the next restart or deploy. Builds never see them.
 
-| Route | Input | Returns |
-|---|---|---|
-| `POST /sites/{siteId}/webhook/rotate` | — | Fragment showing the webhook URL and the new secret **once** |
-| `POST /sites/{siteId}/deploy-key/rotate` | — | Fragment with the new **public** key |
+### Automatic deploys: webhook & deploy key
+
+| Route | Access | Input | Returns |
+|---|---|---|---|
+| `GET /sites/{siteId}/automation` | user | — | Page: automatic deploys on/off, last look for commits and its error, webhook address and last delivery, **public** deploy key |
+| `POST /sites/{siteId}/webhook/rotate` | user + reauth | — | `200` the page with the new secret, shown **once**; the old one stops working. `400` site without repository |
+| `POST /sites/{siteId}/deploy-key/rotate` | user + reauth | — | `200` the page with the new **public** key; the old one is gone. `400` site without repository |
 
 ---
 
@@ -601,10 +615,10 @@ Restart) on a site that was never built queues its build first (§3).
 
 | Route | Access | Input | Returns |
 |---|---|---|---|
-| `GET /admin/settings` | admin | `done` (notice) | Page: port range ("not set" until saved), used / free counts, sites outside the range, last change (time, admin), deny-listed ports |
+| `GET /admin/settings` | admin | `done` (notice) | Page: port range ("not set" until saved), used / free counts, sites outside the range, last change (time, admin), deny-listed ports, limits per site |
 | `POST /admin/settings/port-range` | admin + reauth | `start`, `end` (1024–65535, `start ≤ end`, no deny-listed ports) | `303` → `?done=range`; `422` field errors; `409` page listing the sites outside the new range (name, port, owner username) with a *Reassign* button — nothing saved |
 | `POST /admin/settings/port-range/reassign` | admin + reauth | `start`, `end` | Saves the range and moves the sites outside it to the lowest free ports inside it, in one transaction; running sites get a `restart` job → `200` page listing the moves once. `409` if the new range has too few free ports (nothing changed), `422` field errors |
-| `POST /admin/settings/limits` *(Phase 2)* | admin + reauth | `defaultCpus` (0.1–16), `defaultMemoryMiB` (64–65536), `defaultPids` (32–4096), `dataWarnMiB` | `200` saved |
+| `POST /admin/settings/limits` | admin + reauth | `defaultCpus` (0.1–16), `defaultMemoryMiB` (64–65536), `defaultPids` (32–4096), `dataWarnMiB` (0–1048576, 0 = never) | `303` → `?done=limits`; `422` field errors. Replaces the `.env` limits; each site gets them at its next start, restart or deploy |
 | `POST /admin/settings/smtp` *(Phase 5)* | admin + reauth | `host`, `port`, `username`, `password` (encrypted), `from`, `tls` | `200` saved; password never shown again |
 | `POST /admin/settings/smtp/test` *(Phase 5)* | admin | `to` | `200` "Test e-mail sent" or error |
 
@@ -630,7 +644,10 @@ to its newest 2 000 lines and scrolled to the bottom while the reader is there.
 
 ## 8. Webhook listener (separate port)
 
-### `POST /hooks/{siteId}` — `signed` · rate-limited per IP · Phase 2
+### `POST /hooks/{siteId}` — `signed` · rate-limited per IP and per site
+
+Works with GitHub, Gitea and Forgejo (same headers). On only when
+`AUTOHOSTER_WEBHOOK_LISTEN_ADDR` is set.
 
 | Header | Rules |
 |---|---|
@@ -642,11 +659,14 @@ Body: the Git host's push payload, ≤ 1 MiB. Only `ref` and `after` (commit SHA
 
 | Response | When |
 |---|---|
-| `202` `{"queued": true}` | Push to the site's branch, auto-deploy on → deploy job queued |
+| `202` `{"queued": true}` | Push to the site's branch, auto-deploy on → deploy job queued (or one is already waiting, which will fetch this commit) |
 | `200` `{"pong": true}` | `ping` event |
-| `204` | Valid, but ignored (other branch, auto-deploy off, other event) |
-| `401` | Bad or missing signature, **or** unknown site / site without repo (same answer, so site IDs can't be probed) |
+| `204` | Valid, but ignored (other branch, tag or deleted branch, auto-deploy off, site stopped, commit already deployed, other event) |
+| `400` | Signed, but not a push payload |
+| `401` | Bad or missing signature, **or** unknown site / site without repo or without a secret (same answer, so site IDs can't be probed) |
 | `413` | Body over 1 MiB |
+| `415` | Signed push that isn't `application/json` |
+| `503` | Database not reachable: the git host shows the delivery as failed, and the poller catches up |
 | `429` | Rate limited |
 
 No session, no cookies, no CSRF (the signature replaces them). Nothing else is served on

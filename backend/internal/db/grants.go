@@ -32,6 +32,8 @@ var runtimeGrants []runtimeGrant = []runtimeGrant{
 	{table: "sessions", privileges: "SELECT, INSERT, UPDATE, DELETE"},
 	{table: "auth_flows", privileges: "SELECT, INSERT, UPDATE, DELETE"},
 	{table: "settings", privileges: "SELECT, INSERT, UPDATE"},
+	{table: "limit_settings", privileges: "SELECT, INSERT, UPDATE"},
+	{table: "deploy_key_drafts", privileges: "SELECT, INSERT, DELETE"},
 	{table: "sites", privileges: "SELECT, INSERT, UPDATE, DELETE"},
 	{table: "deployments", privileges: "SELECT, INSERT, UPDATE, DELETE"},
 	{table: "jobs", privileges: "SELECT, INSERT, UPDATE, DELETE"},

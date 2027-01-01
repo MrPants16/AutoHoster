@@ -128,6 +128,10 @@ func TestGeneratedDockerfiles(t *testing.T) {
 			"FROM ENV WORKDIR COPY RUN RUN COPY USER EXPOSE CMD"},
 		{NodeJS, Config{BuildCommand: "npm run build", StartCommand: "node server.js --port=3000"}, []string{`CMD ["node","server.js","--port=3000"]`, `RUN ["npm","run","build"]`, "PORT=3000"},
 			"FROM ENV WORKDIR COPY RUN RUN ENV USER EXPOSE CMD"},
+		{PHP, Config{}, []string{"php:8.5-apache@sha256:", `"/app/public", "/var/www/html"]`, "USER 10001:10001", `COPY ["site/", "/app/"]`},
+			"FROM RUN RUN RUN COPY COPY COPY COPY WORKDIR COPY RUN RUN ENV USER EXPOSE CMD"},
+		{PHP, Config{PHPVersion: "8.3", WebRoot: ".", ComposerInstall: true}, []string{"php:8.3-apache@sha256:", "composer:2@sha256:", `"/app", "/var/www/html"]`, `COPY --from=vendor ["/app/", "/app/"]`},
+			"FROM ENV WORKDIR COPY RUN FROM RUN RUN RUN COPY COPY COPY COPY WORKDIR COPY RUN RUN ENV USER EXPOSE CMD"},
 		{NodeJS, Config{}, []string{`CMD ["npm","start"]`}, "FROM ENV WORKDIR COPY RUN ENV USER EXPOSE CMD"},
 	}
 	for _, testCase := range cases {
@@ -191,9 +195,13 @@ func TestRunSpecs(t *testing.T) {
 	if err != nil || spec.ContainerPort != 5000 || spec.ReadOnlyRoot {
 		t.Errorf("custom: %+v %v", spec, err)
 	}
-	_, err = Run(PHP, Config{})
+	spec, err = Run(PHP, Config{})
+	if err != nil || spec.ContainerPort != 8080 || !spec.ReadOnlyRoot || spec.Tmpfs["/tmp"] == "" {
+		t.Errorf("php: %+v %v", spec, err)
+	}
+	_, err = Run(Compose, Config{})
 	if err == nil {
-		t.Error("php run spec")
+		t.Error("compose run spec")
 	}
 }
 

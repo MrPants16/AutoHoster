@@ -6,6 +6,7 @@ const (
 	KeyBaseURL              string = "AUTOHOSTER_BASE_URL"
 	KeyListenAddr           string = "AUTOHOSTER_LISTEN_ADDR"
 	KeyWebhookListenAddr    string = "AUTOHOSTER_WEBHOOK_LISTEN_ADDR"
+	KeyWebhookBaseURL       string = "AUTOHOSTER_WEBHOOK_BASE_URL"
 	KeyTrustedProxies       string = "AUTOHOSTER_TRUSTED_PROXIES"
 	KeyTLSCertFile          string = "AUTOHOSTER_TLS_CERT_FILE"
 	KeyTLSKeyFile           string = "AUTOHOSTER_TLS_KEY_FILE"
@@ -33,6 +34,7 @@ const (
 	KeyMonitorIntervalSec   string = "AUTOHOSTER_MONITOR_INTERVAL_SEC"
 	KeyMetricsRetentionDays string = "AUTOHOSTER_METRICS_RETENTION_DAYS"
 	KeyGitCAFile            string = "AUTOHOSTER_GIT_CA_FILE"
+	KeyGitKnownHostsFile    string = "AUTOHOSTER_GIT_KNOWN_HOSTS_FILE"
 	KeyUploadMaxFileMB      string = "AUTOHOSTER_UPLOAD_MAX_FILE_MB"
 	KeyUploadMaxTotalMB     string = "AUTOHOSTER_UPLOAD_MAX_TOTAL_MB"
 	KeyUploadMaxFiles       string = "AUTOHOSTER_UPLOAD_MAX_FILES"
@@ -61,6 +63,7 @@ var allKeys []keySpec = []keySpec{
 	{name: KeyBaseURL},
 	{name: KeyListenAddr, defaultValue: "127.0.0.1:8080"},
 	{name: KeyWebhookListenAddr},
+	{name: KeyWebhookBaseURL},
 	{name: KeyTrustedProxies},
 	{name: KeyTLSCertFile},
 	{name: KeyTLSKeyFile},
@@ -88,6 +91,7 @@ var allKeys []keySpec = []keySpec{
 	{name: KeyMonitorIntervalSec, defaultValue: "15"},
 	{name: KeyMetricsRetentionDays, defaultValue: "7"},
 	{name: KeyGitCAFile},
+	{name: KeyGitKnownHostsFile},
 	{name: KeyUploadMaxFileMB, defaultValue: "100"},
 	{name: KeyUploadMaxTotalMB, defaultValue: "1024"},
 	{name: KeyUploadMaxFiles, defaultValue: "5000"},
@@ -103,9 +107,9 @@ var allKeys []keySpec = []keySpec{
 // commandKeys lists the settings each command uses (shown in its summary).
 var commandKeys map[Command][]string = map[Command][]string{
 	CommandServe: {
-		KeyBaseURL, KeyListenAddr, KeyWebhookListenAddr, KeyTrustedProxies, KeyTLSCertFile, KeyTLSKeyFile,
+		KeyBaseURL, KeyListenAddr, KeyWebhookListenAddr, KeyWebhookBaseURL, KeyTrustedProxies, KeyTLSCertFile, KeyTLSKeyFile,
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
-		KeyMasterKey, KeySitesRoot, KeyGitCAFile,
+		KeyMasterKey, KeySitesRoot, KeyGitCAFile, KeyGitKnownHostsFile,
 		KeyUploadMaxFileMB, KeyUploadMaxTotalMB, KeyUploadMaxFiles, KeyUploadMinFreeMB,
 		KeyLogLevel, KeyLogFormat,
 	},
@@ -113,7 +117,7 @@ var commandKeys map[Command][]string = map[Command][]string{
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBPassword, KeyDBTLS, KeyDBTLSCAFile,
 		KeyMasterKey, KeySitesRoot, KeyDataRoot, KeyDockerHost, KeyExecutorWorkers,
 		KeySiteBindAddr, KeySiteMemoryMB, KeySiteCPUs, KeySitePids, KeyBuildMemoryMB, KeyBuildTimeoutMin,
-		KeyHealthTimeoutSec, KeyMonitorIntervalSec, KeyMetricsRetentionDays, KeyGitCAFile, KeyLogLevel, KeyLogFormat,
+		KeyHealthTimeoutSec, KeyMonitorIntervalSec, KeyMetricsRetentionDays, KeyGitCAFile, KeyGitKnownHostsFile, KeyLogLevel, KeyLogFormat,
 	},
 	CommandMigrate: {
 		KeyDBHost, KeyDBPort, KeyDBName, KeyDBUser, KeyDBMigrateUser, KeyDBMigratePassword, KeyDBTLS, KeyDBTLSCAFile,

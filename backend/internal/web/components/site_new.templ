@@ -26,14 +26,20 @@ templ SiteNew(page Page, view SiteNewView) {
 				<legend class="section-title">Source</legend>
 				<label class="field">
 					<span class="field-label">Repository URL <span class="muted">(optional)</span></span>
-					<input class="field-input" type="url" name="repoUrl" value={ view.Values.RepoURL } maxlength="512" autocomplete="off" spellcheck="false" placeholder="https://github.com/you/site.git" { liveCheck("repoUrl")... }/>
-					<span class="field-hint">A public https:// repository. Leave it empty to upload the files yourself: such a site never updates on its own.</span>
+					<input class="field-input" type="text" inputmode="url" name="repoUrl" value={ view.Values.RepoURL } maxlength="512" autocomplete="off" spellcheck="false" placeholder="https://github.com/you/site.git" { liveCheck("repoUrl")... }/>
+					<span class="field-hint">A public https:// repository, or the SSH address (git@…) of a private one with a deploy key. Leave it empty to upload the files yourself: such a site never updates on its own.</span>
 					<span id="repoUrlStatus" aria-live="polite"></span>
 				</label>
 				<label class="field">
 					<span class="field-label">Branch <span class="muted">(optional)</span></span>
 					<input class="field-input" type="text" name="branch" value={ view.Values.Branch } maxlength="255" autocomplete="off" spellcheck="false" placeholder="the repository's default branch"/>
 				</label>
+				<div class="field">
+					<span class="field-label">Private repository <span class="muted">(optional)</span></span>
+					<div id="deployKey">
+						<button class="button button-secondary" type="button" hx-post="/sites/new/deploy-key" hx-target="#deployKey" hx-swap="innerHTML">Create deploy key</button>
+					</div>
+				</div>
 			</fieldset>
 			<fieldset class="fieldset" disabled?={ view.Disabled != "" }>
 				<legend class="section-title">Site</legend>
@@ -54,14 +60,8 @@ templ SiteNew(page Page, view SiteNewView) {
 					<span class="field-hint">Empty: the next free port of the range.</span>
 					<span id="portStatus" aria-live="polite"></span>
 				</label>
-				<label class="field">
-					<span class="field-label">Site type</span>
-					<select class="field-input" name="siteType" hx-get="/sites/new/type-fields" hx-trigger="change" hx-target="#typeFields" hx-swap="innerHTML">
-						@typeOptions(view.Types, view.Values.SiteType)
-					</select>
-				</label>
-				<div id="typeFields" class="fieldset">
-					@TypeFields(view.Fields)
+				<div id="typeChoice" class="fieldset">
+					@TypeChoice(view.Types, view.Fields, CheckView{})
 				</div>
 				<span id="typeSettingsStatus" aria-live="polite"></span>
 			</fieldset>
@@ -76,6 +76,28 @@ templ SiteNew(page Page, view SiteNewView) {
 			<div id="checkResult" aria-live="polite"></div>
 		</form>
 	}
+}
+
+// TypeChoice is the site type with its settings. note says what the
+// repository's files suggest ("" = nothing was asked).
+templ TypeChoice(types []TypeOption, fields TypeFieldsView, note CheckView) {
+	<label class="field">
+		<span class="field-label">Site type</span>
+		<select class="field-input" name="siteType" hx-get="/sites/new/type-fields" hx-trigger="change" hx-target="#typeFields" hx-swap="innerHTML">
+			@typeOptions(types, fields.Type)
+		</select>
+	</label>
+	<div>
+		<button class="button button-secondary" type="button" hx-post="/sites/new/suggest-type" hx-target="#typeChoice" hx-swap="innerHTML">Suggest from the repository</button>
+	</div>
+	<div aria-live="polite">
+		if note.Text != "" {
+			@CheckStatus(note)
+		}
+	</div>
+	<div id="typeFields" class="fieldset">
+		@TypeFields(fields)
+	</div>
 }
 
 // liveCheck are the attributes of a field checked while typing.
@@ -115,8 +137,18 @@ templ advancedFields(values SiteFormValues, errors map[string]string) {
 	@fieldError(errors, "dataMountPath")
 	<label class="field-check">
 		<input type="checkbox" name="autoDeploy" value="true" checked?={ values.AutoDeploy }/>
-		<span>Deploy new commits automatically <span class="muted">(webhooks and polling come in Phase 2; until then use Check for update)</span></span>
+		<span>Deploy new commits automatically <span class="muted">(sites with a repository)</span></span>
 	</label>
+	<label class="field">
+		<span class="field-label">Look for new commits</span>
+		<select class="field-input" name="pollInterval">
+			for _, choice := range pollOptions(values.PollInterval) {
+				<option value={ choice } selected?={ selectedIf(choice, values.PollInterval) }>{ PollLabel(choice) }</option>
+			}
+		</select>
+		<span class="field-hint">Only with automatic deploys. A webhook, set up on the site's page, reports pushes at once.</span>
+	</label>
+	@fieldError(errors, "pollInterval")
 }
 
 // TypeFields are the settings of one site type, pre-filled with defaults.
@@ -138,6 +170,14 @@ templ TypeFields(view TypeFieldsView) {
 			@textField(view, "installCommand", "Install command", "")
 			@textField(view, "buildCommand", "Build command (optional)", "")
 			@textField(view, "startCommand", "Start command", "Your app must listen on port 3000 (the PORT variable is set).")
+		case "php":
+			@versionField(view, "phpVersion", "PHP version", view.PHPVersions)
+			@textField(view, "webRoot", "Web root", "The folder with index.php, relative to the site folder: public for Laravel and Symfony, . for plain PHP.")
+			<label class="field-check">
+				<input type="checkbox" name="composerInstall" value="true" checked?={ view.Values["composerInstall"] == "true" }/>
+				<span>Run composer install <span class="muted">(needs a composer.json)</span></span>
+			</label>
+			<p class="field-hint">The site's own files are read-only; write to the data folder (/data) or /tmp. For Laravel, set the variable LARAVEL_STORAGE_PATH to /data/storage on the site's Variables page.</p>
 		case "custom_dockerfile":
 			@textField(view, "dockerfilePath", "Dockerfile", "Relative to the site folder. The site folder is the build context.")
 			@numberField(view, "containerPort", "Container port", "1", "65535")

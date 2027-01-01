@@ -22,6 +22,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/audit"
 	"github.com/mrpants16/autohoster/backend/internal/authz"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/sitefs"
 	"github.com/mrpants16/autohoster/backend/internal/sitetypes"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
@@ -100,6 +101,7 @@ func (s *Server) siteFacts(site authz.Site) []components.SiteFact {
 	if site.RepoUrl.Valid {
 		add("Repository", site.RepoUrl.String, true)
 		add("Branch", site.Branch.String, true)
+		add("Automatic deploys", automationText(site.AutoDeploy, site.PollIntervalSec), false)
 	} else {
 		facts = append(facts, components.SiteFact{Label: "Repository", Value: "none — files managed by hand, no auto-update", Muted: true})
 	}
@@ -272,7 +274,12 @@ func (s *Server) runSiteAction(w http.ResponseWriter, r *http.Request, identity 
 		}
 		var remote string
 		var err error
-		remote, err = s.options.Git.RemoteHead(ctx, site.RepoUrl.String, site.Branch.String)
+		var runner gitops.Runner
+		runner, err = s.siteGit(ctx, site)
+		if err != nil {
+			return 0, "", err
+		}
+		remote, err = runner.RemoteHead(ctx, site.RepoUrl.String, site.Branch.String)
 		if err != nil {
 			return http.StatusOK, components.Sentence(repoProblem(err)), nil
 		}

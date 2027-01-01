@@ -26,6 +26,7 @@ type sitesEnv struct {
 	*authEnv
 	gitURL   string
 	repoRoot string
+	git      gitops.Runner // reaches the git server
 }
 
 func newSitesEnv(t *testing.T) *sitesEnv {
@@ -50,7 +51,7 @@ func newSitesEnvWith(t *testing.T, change func(*dashboard.Options)) *sitesEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &sitesEnv{authEnv: env, gitURL: gitURL, repoRoot: repoRoot}
+	return &sitesEnv{authEnv: env, gitURL: gitURL, repoRoot: repoRoot, git: gitops.Runner{CAFile: caFile}}
 }
 
 // bareRepo makes a repository with one commit on main and returns its URL
@@ -128,7 +129,7 @@ func (e *sitesEnv) count(query string, args ...any) int {
 // finishJobs marks every job done, as the executor would.
 func (e *sitesEnv) finishJobs() {
 	e.t.Helper()
-	e.database.rootExec(e.t, "UPDATE jobs SET status = 'done', finished_at = NOW(6) WHERE status IN ('pending','running')")
+	e.database.rootExec(e.t, "UPDATE jobs SET status = 'done', running_site_id = NULL, finished_at = NOW(6) WHERE status IN ('pending','running')")
 }
 
 func TestHostAndManageSites(t *testing.T) {

@@ -2,7 +2,7 @@ package components
 
 import "strconv"
 
-// AdminSettings is the admin Settings page: the port range.
+// AdminSettings is the admin Settings page: the port range and the limits.
 templ AdminSettings(page Page, view SettingsView) {
 	@layout(page) {
 		<div class="page-header">
@@ -81,8 +81,44 @@ templ AdminSettings(page Page, view SettingsView) {
 					<button class="button" type="submit">Save range</button>
 				</form>
 			</section>
+			@limitsPanel(page, view.Limits)
 		</div>
 	}
+}
+
+// limitsPanel sets the limits of every site's container.
+templ limitsPanel(page Page, limits LimitsView) {
+	<section class="panel">
+		<h2 class="section-title">Limits per site</h2>
+		<p class="muted">
+			if limits.Saved {
+				Last changed { FormatTime(limits.UpdatedAt) }
+				if limits.UpdatedBy != "" {
+					by <span class="mono">{ limits.UpdatedBy }</span>
+				}
+			} else {
+				Not set here yet: the values of the .env file apply.
+			}
+		</p>
+		<form class="form" method="post" action="/admin/settings/limits">
+			@csrfField(page)
+			@limitField(limits, "defaultCpus", "CPU cores", limits.CPUs, "0.1", "16", "0.1")
+			@limitField(limits, "defaultMemoryMiB", "Memory (MiB)", limits.MemoryMiB, "64", "65536", "1")
+			@limitField(limits, "defaultPids", "Processes", limits.Pids, "32", "4096", "1")
+			@limitField(limits, "dataWarnMiB", "Warn about data folders over (MiB, 0 = never)", limits.DataWarnMiB, "0", "1048576", "1")
+			<p class="field-hint">A site gets new limits at its next start, restart or deploy; running sites aren't interrupted.</p>
+			<button class="button" type="submit">Save limits</button>
+		</form>
+	</section>
+}
+
+// limitField is one limit.
+templ limitField(limits LimitsView, name string, label string, value string, min string, max string, step string) {
+	<label class="field">
+		<span class="field-label">{ label }</span>
+		<input class="field-input field-number" type="number" name={ name } value={ value } min={ min } max={ max } step={ step } required/>
+	</label>
+	@fieldError(limits.Errors, name)
 }
 
 // portSiteTable lists sites with their ports (and new ports after a move).

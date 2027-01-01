@@ -65,23 +65,24 @@ func (q *Queries) CreateDeployment(ctx context.Context, arg CreateDeploymentPara
 
 const failUnfinishedDeployments = `-- name: FailUnfinishedDeployments :execrows
 UPDATE deployments SET status = 'failed', error = ?, finished_at = ?
-WHERE site_id = ? AND status IN ('queued', 'building', 'starting') AND id <> ?
+WHERE site_id = ? AND status IN ('queued', 'building', 'starting') AND id < ?
 `
 
 type FailUnfinishedDeploymentsParams struct {
 	Error    sql.NullString
 	Now      sql.NullTime
 	SiteID   uint64
-	ExceptID uint64
+	BeforeID uint64
 }
 
-// Deployments left behind by a job that failed for good (or an executor that died).
+// Older deployments left behind by a job that failed for good (or an
+// executor that died). Newer ones are still waiting for their turn.
 func (q *Queries) FailUnfinishedDeployments(ctx context.Context, arg FailUnfinishedDeploymentsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, failUnfinishedDeployments,
 		arg.Error,
 		arg.Now,
 		arg.SiteID,
-		arg.ExceptID,
+		arg.BeforeID,
 	)
 	if err != nil {
 		return 0, err

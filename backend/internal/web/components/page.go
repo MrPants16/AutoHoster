@@ -410,7 +410,21 @@ type SettingsView struct {
 	Blocked      []PortSiteRow
 	BlockedRange string
 	// Moved lists the sites a reassign just moved.
-	Moved []PortSiteRow
+	Moved  []PortSiteRow
+	Limits LimitsView
+}
+
+// LimitsView is the admin's limits for every site, as form values.
+type LimitsView struct {
+	// Saved is false while the .env values apply.
+	Saved       bool
+	CPUs        string
+	MemoryMiB   string
+	Pids        string
+	DataWarnMiB string
+	UpdatedAt   time.Time
+	UpdatedBy   string
+	Errors      map[string]string
 }
 
 // portText shows a port number.

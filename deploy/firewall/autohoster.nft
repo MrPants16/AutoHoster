@@ -31,8 +31,11 @@ define SITE_CLIENTS_V4 = { 192.168.1.10 }
 # or Pi-hole; see `resolvectl status`). DNS to them is the one way through
 # to your network.
 define DNS_SERVERS_V4 = { 192.168.1.1 }
-# AUTOHOSTER_LISTEN_ADDR's port, and the webhook port if you use one.
+# AUTOHOSTER_LISTEN_ADDR's port.
 define DASHBOARD_PORTS = { 8080 }
+# AUTOHOSTER_WEBHOOK_LISTEN_ADDR's port: for your reverse proxy
+# (SITE_CLIENTS_V4) and your LAN/VPN. Harmless if you don't use webhooks.
+define WEBHOOK_PORTS = { 8081 }
 # MySQL and the Docker socket proxy (deploy/docker/compose.yaml).
 define LOCAL_ONLY_PORTS = { 3306, 33060, 2375 }
 
@@ -98,6 +101,15 @@ table inet autohoster {
 		tcp dport $LOCAL_ONLY_PORTS counter drop
 		tcp dport $DASHBOARD_PORTS ip saddr != @dashboard_clients_v4 counter drop
 		tcp dport $DASHBOARD_PORTS ip6 saddr != @dashboard_clients_v6 counter drop
+		tcp dport $WEBHOOK_PORTS jump to_webhooks
+	}
+
+	chain to_webhooks {
+		ip saddr @site_clients_v4 return
+		ip saddr @dashboard_clients_v4 return
+		ip6 saddr @site_clients_v6 return
+		ip6 saddr @dashboard_clients_v6 return
+		counter drop
 	}
 
 	# Containers may only answer what this machine started (health checks,

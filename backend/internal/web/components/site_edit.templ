@@ -17,7 +17,7 @@ templ SiteEdit(page Page, view SiteEditView) {
 				if view.HasRepo {
 					<label class="field">
 						<span class="field-label">Repository URL</span>
-						<input class="field-input" type="url" name="repoUrl" value={ view.Values.RepoURL } maxlength="512" required spellcheck="false"/>
+						<input class="field-input" type="text" inputmode="url" name="repoUrl" value={ view.Values.RepoURL } maxlength="512" required spellcheck="false"/>
 						<span class="field-hint">Changing it asks for your password again and deploys from the new repository.</span>
 					</label>
 					@fieldError(view.Errors, "repoUrl")
@@ -105,5 +105,9 @@ func hasAdvancedError(errors map[string]string) bool {
 		return true
 	}
 	_, ok = errors["dataMountPath"]
+	if ok {
+		return true
+	}
+	_, ok = errors["pollInterval"]
 	return ok
 }

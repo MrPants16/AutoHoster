@@ -50,6 +50,7 @@ WHERE site_id = ? AND status = 'healthy' AND artifact_ref IS NOT NULL
 ORDER BY id DESC LIMIT 1;
 
 -- name: FailUnfinishedDeployments :execrows
--- Deployments left behind by a job that failed for good (or an executor that died).
+-- Older deployments left behind by a job that failed for good (or an
+-- executor that died). Newer ones are still waiting for their turn.
 UPDATE deployments SET status = 'failed', error = sqlc.arg(error), finished_at = sqlc.arg(now)
-WHERE site_id = sqlc.arg(site_id) AND status IN ('queued', 'building', 'starting') AND id <> sqlc.arg(except_id);
+WHERE site_id = sqlc.arg(site_id) AND status IN ('queued', 'building', 'starting') AND id < sqlc.arg(before_id);

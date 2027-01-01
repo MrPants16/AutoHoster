@@ -12,7 +12,8 @@ import (
 
 // settingsNotices are the success messages of the Settings page (?done=…).
 var settingsNotices map[string]string = map[string]string{
-	"range": "The port range was saved.",
+	"range":  "The port range was saved.",
+	"limits": "The limits were saved. Sites get them at their next start, restart or deploy.",
 }
 
 // handleSettings shows the port range (GET /admin/settings).
@@ -45,6 +46,13 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, status i
 	var denied []string
 	for _, port := range overview.Denied {
 		denied = append(denied, strconv.FormatUint(uint64(port), 10))
+	}
+	if view.Limits.Errors == nil {
+		view.Limits, err = s.limitsView(r.Context())
+		if err != nil {
+			s.renderError(w, r, http.StatusInternalServerError, err)
+			return
+		}
 	}
 	view.Denied = strings.Join(denied, ", ")
 	s.render(w, r, status, components.AdminSettings(s.page(r, "Settings"), view))

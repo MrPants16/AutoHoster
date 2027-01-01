@@ -304,6 +304,7 @@ func typeFieldsView(siteType string, values map[string]string, errs map[string]s
 		Placeholders:   valuesOfConfig(sitetypes.Defaults(sitetypes.Type(siteType))),
 		PythonVersions: sitetypes.PythonVersions(),
 		NodeVersions:   sitetypes.NodeVersions(),
+		PHPVersions:    sitetypes.PHPVersions(),
 		Errors:         errs,
 	}
 }
@@ -356,7 +357,7 @@ func creatorProblem(identity accounts.Identity, used int64) string {
 func (s *Server) handleNewSite(w http.ResponseWriter, r *http.Request) {
 	var identity accounts.Identity = identityOf(r)
 	var view components.SiteNewView = components.SiteNewView{
-		Values: components.SiteFormValues{SiteType: string(sitetypes.Static), AutoDeploy: true, Type: map[string]string{}},
+		Values: components.SiteFormValues{SiteType: string(sitetypes.Static), AutoDeploy: true, PollInterval: defaultPollSeconds, Type: map[string]string{}},
 		Types:  typeOptions(),
 	}
 	view.Fields = typeFieldsView(view.Values.SiteType, view.Values.Type, nil)
@@ -464,7 +465,7 @@ func (s *Server) reachRepo(w http.ResponseWriter, r *http.Request, identity acco
 	}
 	var branch string
 	var err error
-	branch, err = s.resolveBranch(r.Context(), spec)
+	branch, err = s.resolveBranch(r.Context(), identity, spec)
 	if err != nil {
 		view.Text = repoProblem(err)
 		return view, nil
@@ -476,11 +477,17 @@ func (s *Server) reachRepo(w http.ResponseWriter, r *http.Request, identity acco
 
 // resolveBranch returns the branch to deploy: the one given, checked to
 // exist, or the repository's default branch.
-func (s *Server) resolveBranch(ctx context.Context, spec siteSpec) (string, error) {
-	if spec.Branch == "" {
-		return s.options.Git.DefaultBranch(ctx, spec.RepoURL)
+func (s *Server) resolveBranch(ctx context.Context, identity accounts.Identity, spec siteSpec) (string, error) {
+	var runner gitops.Runner
+	var err error
+	runner, err = s.formGit(ctx, identity, spec)
+	if err != nil {
+		return "", err
 	}
-	var _, err = s.options.Git.RemoteHead(ctx, spec.RepoURL, spec.Branch)
+	if spec.Branch == "" {
+		return runner.DefaultBranch(ctx, spec.RepoURL)
+	}
+	_, err = runner.RemoteHead(ctx, spec.RepoURL, spec.Branch)
 	if err != nil {
 		return "", err
 	}
@@ -490,14 +497,12 @@ func (s *Server) resolveBranch(ctx context.Context, spec siteSpec) (string, erro
 // repoProblem says why a repository can't be used.
 func repoProblem(err error) string {
 	switch {
-	case errors.Is(err, gitops.ErrNoBranch):
-		return "the branch doesn't exist in the repository"
 	case errors.Is(err, gitops.ErrNeedsKey):
-		return "SSH repositories need a deploy key, which comes in Phase 2"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "the repository didn't answer within 15 seconds"
+		return "an SSH repository needs a deploy key: press Create deploy key, add the key to the repository, then check again"
+	case errors.Is(err, errDraftKeyGone):
+		return err.Error()
 	}
-	return "the repository can't be reached; it must be public (private repositories need deploy keys, Phase 2)"
+	return gitops.Explain(err)
 }
 
 // checkNameField checks that the name is valid and not used by another of
@@ -591,7 +596,7 @@ func firstOf(errs map[string]string, fields ...string) string {
 // errorList turns field errors into lines, in form order.
 func errorList(errs map[string]string) []string {
 	var order []string = append([]string{"repoUrl", "branch", "name", "folderName", "port", "siteType"}, typeFields...)
-	order = append(order, "healthCheckPath", "dataMountPath", "confirmToken", "site")
+	order = append(order, "healthCheckPath", "dataMountPath", "pollInterval", "confirmToken", "site")
 	var lines []string
 	for _, field := range order {
 		if errs[field] != "" {
@@ -647,7 +652,7 @@ func (s *Server) fullCheck(w http.ResponseWriter, r *http.Request, identity acco
 		if !s.allow(w, r, s.siteLimits.repo, userKey(identity)) {
 			return result, nil, errRateLimited
 		}
-		result.branch, err = s.resolveBranch(ctx, spec)
+		result.branch, err = s.resolveBranch(ctx, identity, spec)
 		if err != nil {
 			errs["repoUrl"] = repoProblem(err)
 		}
@@ -710,10 +715,11 @@ func (s *Server) confirmView(checked checkedSite, token string) components.Confi
 	if spec.RepoURL != "" {
 		add("Repository", spec.RepoURL)
 		add("Branch", checked.branch)
+		add("Automatic deploys", automationText(spec.AutoDeploy, spec.PollSeconds))
 		view.Notes = append(view.Notes, "The first deploy starts right away: clone, build, start, health check. Its log shows on the site's page.")
 	} else {
 		add("Repository", "none — files managed by hand, no auto-update")
-		view.Notes = append(view.Notes, "Afterwards put the site's files into its folder, then press Rebuild on the site's page. (Uploading from the dashboard comes in Step 12.)")
+		view.Notes = append(view.Notes, "Afterwards put the site's files into its folder, then press Rebuild on the site's page.")
 	}
 	add("Name", spec.Name)
 	var folder string
@@ -794,7 +800,7 @@ func createProblem(err error) (int, string) {
 	case errors.Is(err, ports.ErrPortTaken), errors.Is(err, errNameTaken), errors.Is(err, errFolderTaken),
 		errors.Is(err, sitefs.ErrFolderExists):
 		return http.StatusConflict, err.Error() + "; check again"
-	case errors.Is(err, sitefs.ErrNotMounted), errors.Is(err, ports.ErrNoRange):
+	case errors.Is(err, sitefs.ErrNotMounted), errors.Is(err, ports.ErrNoRange), errors.Is(err, errDraftKeyGone):
 		return http.StatusConflict, err.Error()
 	}
 	var text string = portProblem(err)
@@ -877,12 +883,17 @@ func (s *Server) createSite(ctx context.Context, identity accounts.Identity, cli
 			RepoUrl: nullString(spec.RepoURL), Branch: nullString(spec.Branch),
 			SiteType: store.SitesSiteType(spec.Type), TypeConfig: sitetypes.Encode(spec.Config),
 			HostPort: &port, ContainerPort: &containerPort, HealthCheckPath: spec.HealthPath,
-			DataMountPath: spec.MountPath, AutoDeploy: spec.AutoDeploy, CreatedAt: now, UpdatedAt: now,
+			DataMountPath: spec.MountPath, AutoDeploy: spec.AutoDeploy, PollIntervalSec: spec.PollSeconds,
+			CreatedAt: now, UpdatedAt: now,
 		})
 		if txErr != nil {
 			return fmt.Errorf("insert site: %w", txErr)
 		}
 		siteID = uint64(id) // #nosec G115 -- AUTO_INCREMENT ids are positive
+		txErr = s.adoptDraftKey(ctx, queries, identity, siteID, spec, now)
+		if txErr != nil {
+			return txErr
+		}
 		if spec.RepoURL != "" {
 			txErr = queueDeployment(ctx, queries, siteID, identity.UserID, store.JobsActionDeploy, store.DeploymentsTriggerTypeManual, now)
 			if txErr != nil {

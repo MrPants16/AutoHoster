@@ -771,6 +771,15 @@ type ContainerLog struct {
 	CreatedAt time.Time
 }
 
+type DeployKeyDraft struct {
+	ID         string
+	UserID     uint64
+	PrivateKey []byte
+	PublicKey  string
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
+}
+
 type DeployLog struct {
 	ID           uint64
 	DeploymentID uint64
@@ -820,6 +829,16 @@ type Job struct {
 	RunAfter      sql.NullTime
 	RunningSiteID *uint64
 	Action        JobsAction
+}
+
+type LimitSetting struct {
+	ID          uint8
+	CpuMilli    uint32
+	MemoryMib   uint32
+	Pids        uint32
+	DataWarnMib uint32
+	UpdatedAt   time.Time
+	UpdatedBy   *uint64
 }
 
 type LogWatch struct {
@@ -886,6 +905,11 @@ type Site struct {
 	NetTxGbps       sql.NullFloat64
 	HealthMs        *uint32
 	MetricsAt       sql.NullTime
+	DeployKeyPublic sql.NullString
+	SeenSha         sql.NullString
+	PolledAt        sql.NullTime
+	PollError       sql.NullString
+	WebhookAt       sql.NullTime
 }
 
 type SiteMetric struct {

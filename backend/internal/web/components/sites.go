@@ -17,6 +17,10 @@ type SiteFormValues struct {
 	HealthPath string
 	MountPath  string
 	AutoDeploy bool
+	// PollInterval is in seconds; "0" = webhook only.
+	PollInterval string
+	// DraftKeyID is the deploy key made on the form ("" = none).
+	DraftKeyID string
 	// Type holds the type settings by field name (pythonVersion, app, …).
 	Type map[string]string
 }
@@ -37,6 +41,7 @@ type TypeFieldsView struct {
 	Placeholders   map[string]string
 	PythonVersions []string
 	NodeVersions   []string
+	PHPVersions    []string
 	Errors         map[string]string
 }
 
@@ -244,10 +249,12 @@ type SiteDeleteView struct {
 var fieldLabels map[string]string = map[string]string{
 	"repoUrl": "Repository", "branch": "Branch", "name": "Name", "folderName": "Folder", "port": "Port",
 	"siteType": "Site type", "healthCheckPath": "Health check path", "dataMountPath": "Data path",
+	"pollInterval":  "Look for new commits",
 	"pythonVersion": "Python version", "nodeVersion": "Node.js version", "requirementsFile": "Requirements file",
 	"app": "App", "workers": "Workers", "webRoot": "Web root", "installCommand": "Install command",
 	"buildCommand": "Build command", "outputDir": "Output folder", "startCommand": "Start command",
 	"dockerfilePath": "Dockerfile", "containerPort": "Container port", "confirmToken": "Check",
+	"phpVersion": "PHP version", "composerInstall": "Composer",
 	"site": "Site",
 }
 

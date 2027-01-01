@@ -16,6 +16,7 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/audit"
 	"github.com/mrpants16/autohoster/backend/internal/authz"
 	"github.com/mrpants16/autohoster/backend/internal/db/store"
+	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/sitetypes"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
 )
@@ -27,7 +28,8 @@ func siteFormOf(site authz.Site) components.SiteFormValues {
 	return components.SiteFormValues{
 		RepoURL: site.RepoUrl.String, Branch: site.Branch.String, Name: site.Name, FolderName: site.FolderName,
 		Port: portText(site.HostPort), SiteType: string(site.SiteType), HealthPath: site.HealthCheckPath,
-		MountPath: site.DataMountPath, AutoDeploy: site.AutoDeploy, Type: valuesOfConfig(config),
+		MountPath: site.DataMountPath, AutoDeploy: site.AutoDeploy, PollInterval: pollText(site.PollIntervalSec),
+		Type: valuesOfConfig(config),
 	}
 }
 
@@ -94,6 +96,7 @@ func compareSite(site authz.Site, spec siteSpec, config sitetypes.Config) siteCh
 	change.build = mark(site.DataMountPath != spec.MountPath, "dataMountPath") || change.build
 	change.build = mark(site.HealthCheckPath != spec.HealthPath, "healthCheckPath") || change.build
 	mark(site.AutoDeploy != spec.AutoDeploy, "autoDeploy")
+	mark(pollText(site.PollIntervalSec) != pollText(spec.PollSeconds), "pollInterval")
 	return change
 }
 
@@ -150,8 +153,18 @@ func (s *Server) handleUpdateSite(w http.ResponseWriter, r *http.Request) {
 		if !s.allow(w, r, s.siteLimits.repo, userKey(identity)) {
 			return
 		}
+		var runner gitops.Runner
 		var err error
-		_, err = s.options.Git.RemoteHead(r.Context(), spec.RepoURL, spec.Branch)
+		runner, err = s.siteGit(r.Context(), site)
+		if err != nil {
+			s.renderError(w, r, http.StatusInternalServerError, err)
+			return
+		}
+		_, err = runner.RemoteHead(r.Context(), spec.RepoURL, spec.Branch)
+		if errors.Is(err, gitops.ErrNeedsKey) {
+			renderErrors(http.StatusUnprocessableEntity, map[string]string{"repoUrl": "an SSH repository needs a deploy key: create one under Automatic deploys on the site's page first"}, "")
+			return
+		}
 		if err != nil {
 			renderErrors(http.StatusUnprocessableEntity, map[string]string{"repoUrl": repoProblem(err)}, "")
 			return
@@ -215,7 +228,7 @@ func (s *Server) updateSite(ctx context.Context, identity accounts.Identity, cli
 			Name: spec.Name, RepoUrl: nullString(spec.RepoURL), Branch: nullString(spec.Branch),
 			SiteType: store.SitesSiteType(spec.Type), TypeConfig: sitetypes.Encode(spec.Config),
 			HostPort: &port, ContainerPort: &containerPort, HealthCheckPath: spec.HealthPath,
-			DataMountPath: spec.MountPath, AutoDeploy: spec.AutoDeploy, UpdatedAt: now,
+			DataMountPath: spec.MountPath, AutoDeploy: spec.AutoDeploy, PollIntervalSec: spec.PollSeconds, UpdatedAt: now,
 			ID: site.ID, OwnerID: &identity.UserID,
 		})
 		if txErr != nil {
@@ -323,13 +336,16 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 	redirect(w, r, "/?deleted=1")
 }
 
-// sitePathFor is the site page of the request, for re-authentication.
-func sitePathFor(r *http.Request) string {
-	var id uint64
-	var err error
-	id, err = authz.ParseID(chi.URLParam(r, siteIDParam))
-	if err != nil {
-		return "/"
+// siteSubPath returns the page below the request's site to go back to after
+// a re-authentication.
+func siteSubPath(page string) func(*http.Request) string {
+	return func(r *http.Request) string {
+		var id uint64
+		var err error
+		id, err = authz.ParseID(chi.URLParam(r, siteIDParam))
+		if err != nil {
+			return "/"
+		}
+		return sitePathOf(id) + "/" + page
 	}
-	return sitePathOf(id) + "/delete"
 }

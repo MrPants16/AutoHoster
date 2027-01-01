@@ -87,11 +87,12 @@ type UsageWarnings struct {
 	CPU      string
 	Memory   string
 	Restarts string
+	Data     string
 }
 
 // Any reports whether a row has a warning.
 func (w UsageWarnings) Any() bool {
-	return w.Status != "" || w.CPU != "" || w.Memory != "" || w.Restarts != ""
+	return w.Status != "" || w.CPU != "" || w.Memory != "" || w.Restarts != "" || w.Data != ""
 }
 
 // Text lists the warnings in one sentence.

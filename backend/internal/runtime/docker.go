@@ -22,6 +22,7 @@ const (
 	LabelSite    = "autohoster.site"
 	LabelPort    = "autohoster.port"
 	LabelLimits  = "autohoster.limits"
+	LabelEnv     = "autohoster.env" // changes when the site's variables do; says nothing about them
 )
 
 // Limits are the admin's per-site resource limits (PLANNING.md §9.10).
@@ -45,8 +46,12 @@ type Site struct {
 	ID        uint64
 	HostPort  uint16
 	Run       sitetypes.RunSpec
-	DataPath  string // host folder mounted at DataMount
-	DataMount string // usually /data
+	DataPath  string   // host folder mounted at DataMount
+	DataMount string   // usually /data
+	Env       []string // the owner's variables, NAME=value
+	EnvLabel  string   // changes when Env does ("" = none)
+	// Limits are the admin's limits; nil = the adapter's own (.env).
+	Limits *Limits
 }
 
 // ContainerName is the site's container.
@@ -131,18 +136,35 @@ func (d *Docker) Build(ctx context.Context, siteID uint64, tag string, dockerfil
 	}, logs)
 }
 
+// limitsOf returns a site's limits. Only memory, CPU and processes can
+// differ from the adapter's.
+func (d *Docker) limitsOf(site Site) Limits {
+	var limits Limits = d.limits
+	if site.Limits != nil {
+		limits.MemoryBytes = site.Limits.MemoryBytes
+		limits.NanoCPUs = site.Limits.NanoCPUs
+		limits.Pids = site.Limits.Pids
+	}
+	return limits
+}
+
 // containerConfig is the isolated container of a site (PLANNING.md §9.6).
 func (d *Docker) containerConfig(site Site, image string) dockerapi.ContainerConfig {
 	var containerPort string = strconv.Itoa(int(site.Run.ContainerPort)) + "/tcp"
 	var labels map[string]string = siteLabels(site.ID)
 	labels[LabelPort] = strconv.Itoa(int(site.HostPort))
-	labels[LabelLimits] = d.limits.fingerprint()
+	var limits Limits = d.limitsOf(site)
+	labels[LabelLimits] = limits.fingerprint()
+	if site.EnvLabel != "" {
+		labels[LabelEnv] = site.EnvLabel
+	}
 	var mounts []dockerapi.Mount
 	if site.DataPath != "" {
 		mounts = append(mounts, dockerapi.Mount{Type: "bind", Source: site.DataPath, Target: site.DataMount})
 	}
 	return dockerapi.ContainerConfig{
 		Image:        image,
+		Env:          site.Env,
 		Labels:       labels,
 		ExposedPorts: map[string]struct{}{containerPort: {}},
 		HostConfig: dockerapi.HostConfig{
@@ -155,10 +177,10 @@ func (d *Docker) containerConfig(site Site, image string) dockerapi.ContainerCon
 			SecurityOpt:    []string{"no-new-privileges:true"},
 			ReadonlyRootfs: site.Run.ReadOnlyRoot,
 			Tmpfs:          site.Run.Tmpfs,
-			Memory:         d.limits.MemoryBytes,
-			MemorySwap:     d.limits.MemoryBytes, // no swap on top
-			NanoCPUs:       d.limits.NanoCPUs,
-			PidsLimit:      d.limits.Pids,
+			Memory:         limits.MemoryBytes,
+			MemorySwap:     limits.MemoryBytes, // no swap on top
+			NanoCPUs:       limits.NanoCPUs,
+			PidsLimit:      limits.Pids,
 			RestartPolicy:  dockerapi.RestartPolicy{Name: "unless-stopped"},
 			LogConfig:      dockerapi.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "3"}},
 			Init:           true,
@@ -242,10 +264,12 @@ func (d *Docker) State(ctx context.Context, siteID uint64) (dockerapi.ContainerS
 	return d.client.InspectContainer(ctx, ContainerName(siteID))
 }
 
-// UpToDate reports whether a container matches the site's port and the
-// current limits (otherwise it must be recreated, not just restarted).
+// UpToDate reports whether a container matches the site's port, variables
+// and the current limits (otherwise it must be recreated, not just
+// restarted).
 func (d *Docker) UpToDate(state dockerapi.ContainerState, site Site) bool {
-	return state.Labels[LabelPort] == strconv.Itoa(int(site.HostPort)) && state.Labels[LabelLimits] == d.limits.fingerprint()
+	return state.Labels[LabelPort] == strconv.Itoa(int(site.HostPort)) &&
+		state.Labels[LabelLimits] == d.limitsOf(site).fingerprint() && state.Labels[LabelEnv] == site.EnvLabel
 }
 
 // Start starts the site's container.
@@ -296,14 +320,8 @@ func (d *Docker) Stats(ctx context.Context, siteID uint64) (dockerapi.Stats, err
 	return d.client.Stats(ctx, ContainerName(siteID))
 }
 
-// CPULimitPercent is the containers' CPU limit as `docker stats` counts it
-// (100 = one core); 0 when there is none.
-func (d *Docker) CPULimitPercent() float64 {
-	return float64(d.limits.NanoCPUs) / 1e7
-}
-
 // PruneImages keeps the newest keep images of a site (for rollback,
-// Phase 2) plus the one in use, and deletes the rest.
+// Phase 3) plus the one in use, and deletes the rest.
 func (d *Docker) PruneImages(ctx context.Context, siteID uint64, keep int, inUse string) error {
 	var images []dockerapi.ImageInfo
 	var err error

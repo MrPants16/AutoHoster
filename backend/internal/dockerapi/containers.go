@@ -144,6 +144,7 @@ type ContainerState struct {
 	RestartCount int
 	OOMKilled    bool
 	Labels       map[string]string
+	NanoCPUs     int64 // CPU limit; 0 = none
 }
 
 // containerInspect mirrors the JSON of GET /containers/{id}/json.
@@ -162,6 +163,9 @@ type containerInspect struct {
 	Config struct {
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
+	HostConfig struct {
+		NanoCPUs int64 `json:"NanoCpus"`
+	} `json:"HostConfig"`
 }
 
 // InspectContainer returns a container's state; ErrNotFound if it's gone.
@@ -177,6 +181,7 @@ func (c *Client) InspectContainer(ctx context.Context, id string) (ContainerStat
 		ID: inspect.ID, Image: inspect.Image, Running: inspect.State.Running, Restarting: inspect.State.Restarting,
 		Status: inspect.State.Status, ExitCode: inspect.State.ExitCode, StartedAt: started,
 		RestartCount: inspect.RestartCount, OOMKilled: inspect.State.OOMKilled, Labels: inspect.Config.Labels,
+		NanoCPUs: inspect.HostConfig.NanoCPUs,
 	}, nil
 }
 

@@ -46,6 +46,7 @@ var reservedMounts []string = []string{
 var typeFields []string = []string{
 	"pythonVersion", "nodeVersion", "requirementsFile", "app", "workers", "webRoot",
 	"installCommand", "buildCommand", "outputDir", "startCommand", "dockerfilePath", "containerPort",
+	"phpVersion", "composerInstall",
 }
 
 // siteSpec is a checked site form: what gets stored.
@@ -60,21 +61,60 @@ type siteSpec struct {
 	HealthPath string
 	MountPath  string
 	AutoDeploy bool
+	// PollSeconds is how often to look for new commits; nil = webhook only.
+	PollSeconds *uint32
+	// DraftKeyID is the deploy key made on the "Host a site" form ("" = none).
+	DraftKeyID string
+}
+
+// defaultPollSeconds is the poll interval of new sites.
+const defaultPollSeconds string = "300"
+
+// draftKeyPattern is the form of a deploy key draft's id.
+var draftKeyPattern *regexp.Regexp = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// pollText is a stored poll interval as the form's choice.
+func pollText(seconds *uint32) string {
+	if seconds == nil {
+		return "0"
+	}
+	return strconv.FormatUint(uint64(*seconds), 10)
+}
+
+// checkPoll reads the poll interval. An interval set by hand in MySQL is
+// kept when the form sends it back.
+func checkPoll(value string) (*uint32, string) {
+	if value == "0" {
+		return nil, ""
+	}
+	var seconds uint64
+	var err error
+	seconds, err = strconv.ParseUint(value, 10, 32)
+	if err != nil || seconds < 60 || seconds > 86400 {
+		return nil, "choose one of the intervals"
+	}
+	var out uint32 = uint32(seconds)
+	return &out, ""
 }
 
 // readSiteForm copies the posted form into the view's values.
 func readSiteForm(r *http.Request) components.SiteFormValues {
 	var values components.SiteFormValues = components.SiteFormValues{
-		RepoURL:    strings.TrimSpace(r.PostFormValue("repoUrl")),
-		Branch:     strings.TrimSpace(r.PostFormValue("branch")),
-		Name:       strings.TrimSpace(r.PostFormValue("name")),
-		FolderName: strings.TrimSpace(r.PostFormValue("folderName")),
-		Port:       strings.TrimSpace(r.PostFormValue("port")),
-		SiteType:   strings.TrimSpace(r.PostFormValue("siteType")),
-		HealthPath: strings.TrimSpace(r.PostFormValue("healthCheckPath")),
-		MountPath:  strings.TrimSpace(r.PostFormValue("dataMountPath")),
-		AutoDeploy: r.PostFormValue("autoDeploy") == "true",
-		Type:       map[string]string{},
+		RepoURL:      strings.TrimSpace(r.PostFormValue("repoUrl")),
+		Branch:       strings.TrimSpace(r.PostFormValue("branch")),
+		Name:         strings.TrimSpace(r.PostFormValue("name")),
+		FolderName:   strings.TrimSpace(r.PostFormValue("folderName")),
+		Port:         strings.TrimSpace(r.PostFormValue("port")),
+		SiteType:     strings.TrimSpace(r.PostFormValue("siteType")),
+		HealthPath:   strings.TrimSpace(r.PostFormValue("healthCheckPath")),
+		MountPath:    strings.TrimSpace(r.PostFormValue("dataMountPath")),
+		AutoDeploy:   r.PostFormValue("autoDeploy") == "true",
+		PollInterval: strings.TrimSpace(r.PostFormValue("pollInterval")),
+		DraftKeyID:   strings.TrimSpace(r.PostFormValue("draftKeyId")),
+		Type:         map[string]string{},
+	}
+	if values.PollInterval == "" {
+		values.PollInterval = defaultPollSeconds
 	}
 	for _, field := range typeFields {
 		values.Type[field] = strings.TrimSpace(r.PostFormValue(field))
@@ -110,6 +150,8 @@ func typeConfigOf(values components.SiteFormValues) sitetypes.Config {
 		StartCommand:     values.Type["startCommand"],
 		DockerfilePath:   values.Type["dockerfilePath"],
 		ContainerPort:    number(values.Type["containerPort"]),
+		PHPVersion:       values.Type["phpVersion"],
+		ComposerInstall:  values.Type["composerInstall"] == "true",
 	}
 }
 
@@ -121,7 +163,12 @@ func valuesOfConfig(config sitetypes.Config) map[string]string {
 		}
 		return strconv.Itoa(value)
 	}
+	var composer string
+	if config.ComposerInstall {
+		composer = "true"
+	}
 	return map[string]string{
+		"phpVersion": config.PHPVersion, "composerInstall": composer,
 		"pythonVersion": config.PythonVersion, "nodeVersion": config.NodeVersion,
 		"requirementsFile": config.RequirementsFile, "app": config.App, "workers": text(config.Workers),
 		"webRoot": config.WebRoot, "installCommand": config.InstallCommand, "buildCommand": config.BuildCommand,
@@ -138,14 +185,10 @@ func checkRepoURL(repoURL string) string {
 	if len(repoURL) > maxRepoURLBytes {
 		return "the repository URL is longer than 512 characters"
 	}
-	var kind gitops.RepoKind
 	var err error
-	kind, err = gitops.ValidateRepoURL(repoURL)
+	_, err = gitops.ValidateRepoURL(repoURL)
 	if err != nil {
 		return err.Error()
-	}
-	if kind == gitops.KindSSH {
-		return "SSH repositories need a deploy key, which comes in Phase 2; use the https:// address of a public repository for now"
 	}
 	return ""
 }
@@ -216,6 +259,16 @@ func checkSiteForm(ctx context.Context, values components.SiteFormValues, folder
 	if message != "" {
 		errs["repoUrl"] = message
 	}
+	if spec.RepoURL != "" {
+		spec.PollSeconds, message = checkPoll(values.PollInterval)
+		if message != "" {
+			errs["pollInterval"] = message
+		}
+		if values.DraftKeyID != "" && !draftKeyPattern.MatchString(values.DraftKeyID) {
+			errs["repoUrl"] = errDraftKeyGone.Error()
+		}
+		spec.DraftKeyID = values.DraftKeyID
+	}
 	if spec.RepoURL == "" {
 		spec.Branch = ""
 	} else if spec.Branch != "" {
@@ -279,4 +332,6 @@ func typeSettingsProblem(errs map[string]string) string {
 var (
 	errSiteLimit   error = errors.New("site limit reached")
 	errSiteBlocked error = errors.New("new sites are blocked")
+	// errDraftKeyGone: the form's deploy key was made more than an hour ago.
+	errDraftKeyGone error = errors.New("the deploy key has expired (1 hour): create a new one, replace it in the repository and check again")
 )

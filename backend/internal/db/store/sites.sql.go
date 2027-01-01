@@ -56,8 +56,8 @@ func (q *Queries) CountOwnSites(ctx context.Context, ownerID *uint64) (int64, er
 const createSite = `-- name: CreateSite :execlastid
 INSERT INTO sites (owner_id, name, folder_name, repo_url, branch, site_type, type_config,
                    host_port, container_port, health_check_path, data_mount_path, auto_deploy,
-                   created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   poll_interval_sec, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type CreateSiteParams struct {
@@ -73,6 +73,7 @@ type CreateSiteParams struct {
 	HealthCheckPath string
 	DataMountPath   string
 	AutoDeploy      bool
+	PollIntervalSec *uint32
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 }
@@ -91,6 +92,7 @@ func (q *Queries) CreateSite(ctx context.Context, arg CreateSiteParams) (int64, 
 		arg.HealthCheckPath,
 		arg.DataMountPath,
 		arg.AutoDeploy,
+		arg.PollIntervalSec,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -115,7 +117,8 @@ func (q *Queries) FolderNameTaken(ctx context.Context, folderName string) (bool,
 const getOwnSite = `-- name: GetOwnSite :one
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, run_on,
        host_port, data_mount_path, data_size_bytes, stopped_by_admin, container_port,
-       health_check_path, auto_deploy, poll_interval_sec, status, status_checked_at,
+       health_check_path, auto_deploy, poll_interval_sec, polled_at, poll_error, webhook_at,
+       deploy_key_public, webhook_secret IS NOT NULL AS has_webhook, status, status_checked_at,
        started_at, restart_count, deployed_sha, last_deployed_at, created_at, updated_at,
        cpu_percent, cpu_limit_percent, mem_bytes, mem_limit, net_rx_gbps, net_tx_gbps, health_ms, metrics_at
 FROM sites
@@ -145,6 +148,11 @@ type GetOwnSiteRow struct {
 	HealthCheckPath string
 	AutoDeploy      bool
 	PollIntervalSec *uint32
+	PolledAt        sql.NullTime
+	PollError       sql.NullString
+	WebhookAt       sql.NullTime
+	DeployKeyPublic sql.NullString
+	HasWebhook      bool
 	Status          SitesStatus
 	StatusCheckedAt sql.NullTime
 	StartedAt       sql.NullTime
@@ -187,6 +195,11 @@ func (q *Queries) GetOwnSite(ctx context.Context, arg GetOwnSiteParams) (GetOwnS
 		&i.HealthCheckPath,
 		&i.AutoDeploy,
 		&i.PollIntervalSec,
+		&i.PolledAt,
+		&i.PollError,
+		&i.WebhookAt,
+		&i.DeployKeyPublic,
+		&i.HasWebhook,
 		&i.Status,
 		&i.StatusCheckedAt,
 		&i.StartedAt,
@@ -578,7 +591,8 @@ SET name = ?, repo_url = ?, branch = ?,
     site_type = ?, type_config = ?,
     host_port = ?, container_port = ?,
     health_check_path = ?, data_mount_path = ?,
-    auto_deploy = ?, updated_at = ?
+    auto_deploy = ?, poll_interval_sec = ?,
+    poll_error = NULL, updated_at = ?
 WHERE id = ? AND owner_id = ? AND archived_at IS NULL
 `
 
@@ -593,6 +607,7 @@ type UpdateOwnSiteParams struct {
 	HealthCheckPath string
 	DataMountPath   string
 	AutoDeploy      bool
+	PollIntervalSec *uint32
 	UpdatedAt       time.Time
 	ID              uint64
 	OwnerID         *uint64
@@ -610,6 +625,7 @@ func (q *Queries) UpdateOwnSite(ctx context.Context, arg UpdateOwnSiteParams) (i
 		arg.HealthCheckPath,
 		arg.DataMountPath,
 		arg.AutoDeploy,
+		arg.PollIntervalSec,
 		arg.UpdatedAt,
 		arg.ID,
 		arg.OwnerID,

@@ -47,6 +47,8 @@ type confirmedSite struct {
 	HealthPath string           `json:"h"`
 	MountPath  string           `json:"m"`
 	AutoDeploy bool             `json:"a"`
+	Poll       string           `json:"i"`
+	DraftKeyID string           `json:"k"`
 	// AskedPort and AskedBranch are the form's own fields (0 / "" = automatic),
 	// so changing them after the check is noticed too.
 	AskedPort   uint16 `json:"ap"`
@@ -59,7 +61,7 @@ func confirmation(userID uint64, spec siteSpec, port uint16, branch string) conf
 	return confirmedSite{
 		UserID: userID, RepoURL: spec.RepoURL, Branch: branch, Name: spec.Name, FolderName: spec.FolderName,
 		Port: port, Type: spec.Type, Config: spec.Config, HealthPath: spec.HealthPath, MountPath: spec.MountPath,
-		AutoDeploy: spec.AutoDeploy, AskedPort: spec.Port, AskedBranch: spec.Branch,
+		AutoDeploy: spec.AutoDeploy, Poll: pollText(spec.PollSeconds), DraftKeyID: spec.DraftKeyID, AskedPort: spec.Port, AskedBranch: spec.Branch,
 	}
 }
 

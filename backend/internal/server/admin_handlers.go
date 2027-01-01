@@ -235,7 +235,7 @@ func (s *Server) renderAdminProfile(w http.ResponseWriter, r *http.Request, stat
 	}
 	var now time.Time = s.options.Now()
 	for _, site := range profile.Sites {
-		view.Sites = append(view.Sites, siteUsageRow(site, profile.ID, profile.IsAdmin, now))
+		view.Sites = append(view.Sites, siteUsageRow(site, profile.ID, profile.IsAdmin, s.dataWarnBytes(r.Context()), now))
 	}
 	s.render(w, r, status, components.AdminProfile(s.page(r, profile.Username), view))
 }

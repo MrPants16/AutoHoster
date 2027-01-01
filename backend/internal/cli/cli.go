@@ -280,7 +280,9 @@ func (a *app) runServe(ctx context.Context, args []string) int {
 		Queries:        store.New(database),
 		Ports:          ports.New(ports.Options{DB: database, Policy: PortPolicy(settings)}),
 		SQL:            database,
-		Git:            gitops.Runner{CAFile: settings.Executor.GitCAFile},
+		Git:            gitops.Runner{CAFile: settings.Executor.GitCAFile, KnownHostsFile: settings.Executor.GitKnownHostsFile},
+		Box:            box,
+		Webhooks:       server.WebhookOptions{ListenAddr: settings.WebhookListenAddr, BaseURL: settings.WebhookBaseURL},
 		Uploads: server.UploadLimits{
 			MaxFileBytes:  settings.Uploads.MaxFileBytes,
 			MaxTotalBytes: settings.Uploads.MaxTotalBytes,

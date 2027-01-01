@@ -20,8 +20,10 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/dockerapi"
 	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/runtime"
+	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/sitedata"
 	"github.com/mrpants16/autohoster/backend/internal/sitefs"
+	"github.com/mrpants16/autohoster/backend/internal/sitesecrets"
 	"github.com/mrpants16/autohoster/backend/internal/sitetypes"
 )
 
@@ -29,7 +31,7 @@ import (
 const (
 	maxLogLines      int = 20_000 // per deployment; the rest is dropped with a note
 	maxLogLineBytes  int = 4096
-	keepImages       int = 3 // newest images kept per site (rollback is Phase 2)
+	keepImages       int = 3 // newest images kept per site (for rollback, Phase 3)
 	defaultDataMount     = "/data"
 )
 
@@ -40,7 +42,8 @@ type Pipeline struct {
 	Docker        *runtime.Docker
 	Sites         *sitefs.Root
 	Data          *sitedata.Store
-	Git           gitops.Runner // CAFile and Timeout; Logs is set per deployment
+	Git           gitops.Runner // CAFile and Timeout; Logs and Key are set per site
+	Box           *secrets.Box  // opens the sites' deploy keys and variables
 	Logger        *slog.Logger
 	Now           func() time.Time
 	BuildTimeout  time.Duration // git + build
@@ -117,8 +120,37 @@ func (p *Pipeline) loadSite(ctx context.Context, siteID uint64) (site, error) {
 	return site{row: row, config: config, run: run}, nil
 }
 
+// gitRunner returns the git runner with the site's deploy key, if it has one.
+func (p *Pipeline) gitRunner(s site) (gitops.Runner, error) {
+	var key []byte
+	var err error
+	key, err = sitesecrets.OpenDeployKey(p.Box, s.row.ID, s.row.DeployKey)
+	if err != nil {
+		return gitops.Runner{}, Permanent(err)
+	}
+	return p.Git.WithKey(key), nil
+}
+
+// limits reads the admin's limits; nil when none are saved (.env applies).
+func (p *Pipeline) limits(ctx context.Context) (*runtime.Limits, error) {
+	var saved store.GetLimitSettingsRow
+	var err error
+	saved, err = p.queries().GetLimitSettings(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &runtime.Limits{
+		MemoryBytes: int64(saved.MemoryMib) << 20, NanoCPUs: int64(saved.CpuMilli) * 1_000_000, Pids: int64(saved.Pids),
+	}, nil
+}
+
 // runtimeSite is the docker adapter's view of a site.
-func (p *Pipeline) runtimeSite(s site) (runtime.Site, error) {
+func (p *Pipeline) runtimeSite(ctx context.Context, s site) (runtime.Site, error) {
+	var env sitesecrets.Env
+	var limits *runtime.Limits
 	var dataPath string
 	var err error
 	dataPath, err = p.Data.Ensure(s.row.ID)
@@ -129,7 +161,18 @@ func (p *Pipeline) runtimeSite(s site) (runtime.Site, error) {
 	if !path.IsAbs(mount) || mount == "/" {
 		mount = defaultDataMount
 	}
-	return runtime.Site{ID: s.row.ID, HostPort: *s.row.HostPort, Run: s.run, DataPath: dataPath, DataMount: mount}, nil
+	env, err = sitesecrets.OpenEnv(p.Box, s.row.ID, s.row.EnvVars)
+	if err != nil {
+		return runtime.Site{}, Permanent(err)
+	}
+	limits, err = p.limits(ctx)
+	if err != nil {
+		return runtime.Site{}, err
+	}
+	return runtime.Site{
+		ID: s.row.ID, HostPort: *s.row.HostPort, Run: s.run, DataPath: dataPath, DataMount: mount,
+		Env: env.List(), EnvLabel: sitesecrets.EnvFingerprint(s.row.EnvVars), Limits: limits,
+	}, nil
 }
 
 // healthy returns the health check of a site's new container.
@@ -226,7 +269,7 @@ func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymen
 		return err
 	}
 	_, _ = queries.FailUnfinishedDeployments(ctx, store.FailUnfinishedDeploymentsParams{
-		Error: sql.NullString{String: "replaced by a newer deployment", Valid: true}, Now: nullNow, SiteID: s.row.ID, ExceptID: deploymentID,
+		Error: sql.NullString{String: "replaced by a newer deployment", Valid: true}, Now: nullNow, SiteID: s.row.ID, BeforeID: deploymentID,
 	})
 	err = queries.SetSiteStatus(ctx, store.SetSiteStatusParams{Status: store.SitesStatusDeploying, Now: p.now(), ID: s.row.ID})
 	if err != nil {
@@ -259,6 +302,10 @@ func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymen
 		err = queries.SetDeploymentCommit(ctx, store.SetDeploymentCommitParams{
 			CommitSha: sql.NullString{String: commit.SHA, Valid: true}, CommitMsg: sql.NullString{String: commit.Subject, Valid: commit.Subject != ""}, ID: deploymentID,
 		})
+		if err != nil {
+			return err
+		}
+		err = queries.SetSiteSeen(ctx, store.SetSiteSeenParams{SeenSha: sql.NullString{String: commit.SHA, Valid: true}, ID: s.row.ID})
 		if err != nil {
 			return err
 		}
@@ -303,7 +350,7 @@ func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymen
 	}
 
 	var target runtime.Site
-	target, err = p.runtimeSite(s)
+	target, err = p.runtimeSite(ctx, s)
 	if err != nil {
 		return err
 	}
@@ -338,10 +385,14 @@ func (p *Pipeline) runDeployment(ctx context.Context, job Job, s site, deploymen
 
 // checkout clones the repository into an empty site folder, or updates it.
 func (p *Pipeline) checkout(ctx context.Context, s site, dir *sitefs.SiteDir, fetch bool, logs *logSink) (gitops.Commit, error) {
-	var runner gitops.Runner = p.Git
+	var runner gitops.Runner
+	var err error
+	runner, err = p.gitRunner(s)
+	if err != nil {
+		return gitops.Commit{}, err
+	}
 	runner.Logs = logs
 	var sitePath string
-	var err error
 	sitePath, err = p.Sites.SitePath(s.row.FolderName)
 	if err != nil {
 		return gitops.Commit{}, Permanent(err)
@@ -371,7 +422,7 @@ func (p *Pipeline) checkout(ctx context.Context, s site, dir *sitefs.SiteDir, fe
 	default:
 		commit, err = runner.Head(ctx, sitePath)
 	}
-	if errors.Is(err, gitops.ErrNoBranch) || errors.Is(err, gitops.ErrInvalidURL) || errors.Is(err, gitops.ErrNeedsKey) {
+	if gitops.IsSetupError(err) {
 		return gitops.Commit{}, Permanent(err)
 	}
 	return commit, err
@@ -388,7 +439,12 @@ func checkInputs(dir *sitefs.SiteDir, siteType sitetypes.Type, config sitetypes.
 		required = []string{"package.json"}
 	case sitetypes.CustomDockerfile:
 		required = []string{config.DockerfilePath}
-	case sitetypes.Static:
+	case sitetypes.PHP:
+		if config.ComposerInstall {
+			required = []string{"composer.json"}
+		}
+	}
+	if siteType == sitetypes.PHP || siteType == sitetypes.Static {
 		if config.WebRoot != "." && config.BuildCommand == "" {
 			var info fs.FileInfo
 			var err error
@@ -432,10 +488,14 @@ func (p *Pipeline) check(ctx context.Context, job Job) error {
 	if !s.row.RepoUrl.Valid {
 		return Permanent(errors.New("the site has no repository; use Rebuild"))
 	}
-	var runner gitops.Runner = p.Git
+	var runner gitops.Runner
+	runner, err = p.gitRunner(s)
+	if err != nil {
+		return err
+	}
 	var remote string
 	remote, err = runner.RemoteHead(ctx, s.row.RepoUrl.String, s.row.Branch.String)
-	if errors.Is(err, gitops.ErrNoBranch) || errors.Is(err, gitops.ErrInvalidURL) || errors.Is(err, gitops.ErrNeedsKey) {
+	if gitops.IsSetupError(err) {
 		return Permanent(err)
 	}
 	if err != nil {
@@ -465,7 +525,7 @@ func (p *Pipeline) startOrRestart(ctx context.Context, job Job, restart bool) er
 		return err
 	}
 	var target runtime.Site
-	target, err = p.runtimeSite(s)
+	target, err = p.runtimeSite(ctx, s)
 	if err != nil {
 		return err
 	}

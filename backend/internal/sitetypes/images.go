@@ -22,6 +22,16 @@ var nodeImages []BaseImage = []BaseImage{
 	{Version: "22", Ref: "node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e"},
 }
 
+var phpImages []BaseImage = []BaseImage{
+	{Version: "8.6", Ref: "php:8.6-apache@sha256:e3165d36189834070b41574d388dbd831cc5ecfefe0e925e2bcc49dfdf42fca5"},
+	{Version: "8.5", Ref: "php:8.5-apache@sha256:482f5e761acf3dae9115046094165205ec33f6492de9d0f1fc714a634f2b2d5e"},
+	{Version: "8.4", Ref: "php:8.4-apache@sha256:1811802e779f3f1926156ff8d1b299437cc161cd8272c2db0144bb79273fcff9"},
+	{Version: "8.3", Ref: "php:8.3-apache@sha256:358bdcd2649e07dd0a5f77e0e2790d55665685c313c138e9d3e9cd8183e3ebdc"},
+}
+
+// composerImage runs composer install in a build stage of its own.
+const composerImage string = "composer:2@sha256:e9b7acaf51666397cca0df2e570b7e1bf01a3bb8154737244025b6e215baaa0e"
+
 // nginxImage serves static sites (nginx 1.30, runs as uid 101, port 8080).
 const nginxImage string = "nginxinc/nginx-unprivileged:stable-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03"
 
@@ -29,6 +39,7 @@ const nginxImage string = "nginxinc/nginx-unprivileged:stable-alpine@sha256:f511
 const (
 	DefaultPythonVersion string = "3.14"
 	DefaultNodeVersion   string = "24"
+	DefaultPHPVersion    string = "8.5"
 )
 
 // PythonVersions returns the versions for the dropdown, newest first.
@@ -39,6 +50,11 @@ func PythonVersions() []string {
 // NodeVersions returns the versions for the dropdown, newest first.
 func NodeVersions() []string {
 	return versions(nodeImages)
+}
+
+// PHPVersions returns the versions for the dropdown, newest first.
+func PHPVersions() []string {
+	return versions(phpImages)
 }
 
 func versions(images []BaseImage) []string {
@@ -86,5 +102,8 @@ func BaseImages() []string {
 	for _, image := range nodeImages {
 		out = append(out, image.Ref)
 	}
-	return append(out, nginxImage)
+	for _, image := range phpImages {
+		out = append(out, image.Ref)
+	}
+	return append(out, composerImage, nginxImage)
 }

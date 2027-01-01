@@ -69,6 +69,8 @@ type usageColumns struct {
 	startedAt *time.Time
 	dataBytes *uint64
 	restarts  uint32
+	// dataWarnBytes is the admin's warning size for data folders (0 = none).
+	dataWarnBytes uint64
 }
 
 // fresh reports whether the numbers are recent enough to show.
@@ -134,6 +136,9 @@ func (u usageColumns) warnings(now time.Time) components.UsageWarnings {
 	}
 	if u.restarts >= warnRestarts {
 		out.Restarts = "restarted " + strconv.FormatUint(uint64(u.restarts), 10) + " times"
+	}
+	if u.dataWarnBytes > 0 && u.dataBytes != nil && *u.dataBytes >= u.dataWarnBytes {
+		out.Data = "data folder over " + formatBytes(u.dataWarnBytes)
 	}
 	return out
 }
@@ -486,8 +491,9 @@ func containerLogLine(stream string, text string, logged time.Time) components.L
 
 // siteUsageRow formats one site of an admin's usage table: name, port,
 // status and numbers only.
-func siteUsageRow(site accounts.SiteUsage, userID uint64, accountIsAdmin bool, now time.Time) components.SiteUsageRow {
+func siteUsageRow(site accounts.SiteUsage, userID uint64, accountIsAdmin bool, dataWarnBytes uint64, now time.Time) components.SiteUsageRow {
 	var columns usageColumns = adminUsage(site)
+	columns.dataWarnBytes = dataWarnBytes
 	var numbers components.UsageNumbers = columns.numbers(now)
 	var row components.SiteUsageRow = components.SiteUsageRow{
 		ID:             site.ID,
@@ -531,7 +537,7 @@ func (s *Server) handleAdminUsageRows(w http.ResponseWriter, r *http.Request) {
 	var now time.Time = s.options.Now()
 	var rows []components.SiteUsageRow
 	for _, site := range profile.Sites {
-		rows = append(rows, siteUsageRow(site, profile.ID, profile.IsAdmin, now))
+		rows = append(rows, siteUsageRow(site, profile.ID, profile.IsAdmin, s.dataWarnBytes(r.Context()), now))
 	}
 	s.render(w, r, http.StatusOK, components.UsageRows(profile.ID, rows))
 }
@@ -588,7 +594,7 @@ func (s *Server) handleAdminSiteAction(action store.JobsAction) http.HandlerFunc
 			s.renderError(w, r, http.StatusInternalServerError, err)
 			return
 		}
-		var row components.SiteUsageRow = siteUsageRow(site, userID, false, s.options.Now())
+		var row components.SiteUsageRow = siteUsageRow(site, userID, false, s.dataWarnBytes(r.Context()), s.options.Now())
 		row.Message = message
 		row.Problem = problem
 		s.render(w, r, status, components.UsageRow(row))

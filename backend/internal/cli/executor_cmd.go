@@ -14,7 +14,9 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/executor"
 	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/monitor"
+	"github.com/mrpants16/autohoster/backend/internal/poller"
 	siteruntime "github.com/mrpants16/autohoster/backend/internal/runtime"
+	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/sitedata"
 	"github.com/mrpants16/autohoster/backend/internal/sitefs"
 )
@@ -78,7 +80,15 @@ func (a *app) runExecutor(ctx context.Context, args []string) int {
 		return exitError
 	}
 
-	// The job queue, the status monitor and the live logs run side by side;
+	var commits *poller.Poller
+	commits, err = poller.New(poller.Options{DB: database, Git: pipeline.Git, Box: pipeline.Box, Logger: logger})
+	if err != nil {
+		logger.Error("the executor can't start", "err", err)
+		return exitError
+	}
+
+	// The job queue, the status monitor, the live logs and the poller run
+	// side by side;
 	// when one stops with an error, the others are stopped too.
 	var runCtx context.Context
 	var stop context.CancelFunc
@@ -86,7 +96,7 @@ func (a *app) runExecutor(ctx context.Context, args []string) int {
 	defer stop()
 	var group sync.WaitGroup
 	var failed atomic.Bool
-	for name, run := range map[string]func(context.Context) error{"executor": running.Run, "monitor": sites.Run, "live logs": logs.Run} {
+	for name, run := range map[string]func(context.Context) error{"executor": running.Run, "monitor": sites.Run, "live logs": logs.Run, "poller": commits.Run} {
 		group.Go(func() {
 			var runErr error = run(runCtx)
 			if runErr != nil {
@@ -144,6 +154,12 @@ func NewPipeline(ctx context.Context, settings config.Config, database *sql.DB, 
 		client.Close()
 		return nil, err
 	}
+	var box *secrets.Box
+	box, err = secrets.NewBox(settings.MasterKey.Reveal())
+	if err != nil {
+		client.Close()
+		return nil, err
+	}
 	var limits siteruntime.Limits = siteruntime.Limits{
 		MemoryBytes:      int64(settings.Executor.SiteMemoryMB) * bytesPerMB,
 		NanoCPUs:         int64(settings.Executor.SiteCPUs * 1e9),
@@ -156,7 +172,8 @@ func NewPipeline(ctx context.Context, settings config.Config, database *sql.DB, 
 		Docker:        siteruntime.NewDocker(client, limits),
 		Sites:         sites,
 		Data:          data,
-		Git:           gitops.Runner{CAFile: settings.Executor.GitCAFile, Timeout: settings.Executor.BuildTimeout},
+		Git:           gitops.Runner{CAFile: settings.Executor.GitCAFile, KnownHostsFile: settings.Executor.GitKnownHostsFile, Timeout: settings.Executor.BuildTimeout},
+		Box:           box,
 		Logger:        logger,
 		Now:           time.Now,
 		BuildTimeout:  settings.Executor.BuildTimeout,

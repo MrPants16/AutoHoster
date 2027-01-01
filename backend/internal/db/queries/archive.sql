@@ -56,12 +56,15 @@ DELETE FROM log_watches WHERE site_id = ?;
 -- name: TransferArchivedSite :execrows
 -- Gives an archived site to an account: a new port, stopped, never
 -- deployed for its new owner (the former owner's images were removed and
--- their history deleted), every runtime number cleared.
+-- their history deleted), every runtime number cleared. The former owner's
+-- secrets (env vars, deploy key, webhook secret) never go with it.
 UPDATE sites
 SET owner_id = sqlc.arg(owner_id), archived_at = NULL, archived_owner = NULL,
     host_port = sqlc.arg(host_port), status = 'stopped', stopped_by_admin = FALSE,
     status_checked_at = NULL, container_id = NULL, started_at = NULL, restart_count = 0,
-    deployed_sha = NULL, last_deployed_at = NULL,
+    deployed_sha = NULL, last_deployed_at = NULL, seen_sha = NULL,
+    env_vars = NULL, deploy_key = NULL, deploy_key_public = NULL, webhook_secret = NULL, webhook_at = NULL,
+    poll_interval_sec = NULL, polled_at = NULL, poll_error = NULL,
     cpu_percent = NULL, cpu_limit_percent = NULL, mem_bytes = NULL, mem_limit = NULL,
     net_rx_gbps = NULL, net_tx_gbps = NULL, health_ms = NULL, metrics_at = NULL,
     updated_at = sqlc.arg(now)

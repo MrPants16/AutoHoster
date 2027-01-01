@@ -52,7 +52,7 @@ var definitions []Definition = []Definition{
 	{Type: PythonUvicorn, Label: "Python — Uvicorn", For: "FastAPI, Starlette (ASGI)", Available: true},
 	{Type: NodeJS, Label: "Node.js", For: "Express, Next.js, Nuxt, …", Available: true},
 	{Type: CustomDockerfile, Label: "Custom Dockerfile", For: "Anything else", Available: true},
-	{Type: PHP, Label: "PHP", For: "Plain PHP, Laravel (Phase 2)", Available: false},
+	{Type: PHP, Label: "PHP", For: "Plain PHP, Laravel", Available: true},
 	{Type: Compose, Label: "Docker Compose", For: "Multi-container apps (Phase 4, admins only)", Available: false},
 }
 
@@ -90,6 +90,8 @@ type Config struct {
 	StartCommand     string `json:"startCommand,omitempty"`
 	DockerfilePath   string `json:"dockerfilePath,omitempty"`
 	ContainerPort    int    `json:"containerPort,omitempty"`
+	PHPVersion       string `json:"phpVersion,omitempty"`
+	ComposerInstall  bool   `json:"composerInstall,omitempty"`
 }
 
 // FieldErrors maps a form field (the Config JSON name) to its error.
@@ -106,6 +108,8 @@ func Defaults(t Type) Config {
 		return Config{PythonVersion: DefaultPythonVersion, RequirementsFile: "requirements.txt", App: "main:app", Workers: 1}
 	case NodeJS:
 		return Config{NodeVersion: DefaultNodeVersion, InstallCommand: "npm ci", StartCommand: "npm start"}
+	case PHP:
+		return Config{PHPVersion: DefaultPHPVersion, WebRoot: "public"}
 	case CustomDockerfile:
 		return Config{DockerfilePath: "Dockerfile"}
 	}
@@ -180,6 +184,12 @@ func Normalize(t Type, input Config) (Config, FieldErrors) {
 			checkCommand(errs, "buildCommand", out.BuildCommand)
 		}
 		checkCommand(errs, "startCommand", out.StartCommand)
+	case PHP:
+		out.PHPVersion = pick(input.PHPVersion, defaults.PHPVersion)
+		out.WebRoot = pick(input.WebRoot, defaults.WebRoot)
+		out.ComposerInstall = input.ComposerInstall
+		checkVersion(errs, "phpVersion", out.PHPVersion, phpImages)
+		checkPath(errs, "webRoot", out.WebRoot, true)
 	case CustomDockerfile:
 		out.DockerfilePath = pick(input.DockerfilePath, defaults.DockerfilePath)
 		out.ContainerPort = input.ContainerPort

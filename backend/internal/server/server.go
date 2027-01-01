@@ -22,9 +22,11 @@ import (
 	"github.com/mrpants16/autohoster/backend/internal/gitops"
 	"github.com/mrpants16/autohoster/backend/internal/ports"
 	"github.com/mrpants16/autohoster/backend/internal/ratelimit"
+	"github.com/mrpants16/autohoster/backend/internal/secrets"
 	"github.com/mrpants16/autohoster/backend/internal/sitefs"
 	"github.com/mrpants16/autohoster/backend/internal/web"
 	"github.com/mrpants16/autohoster/backend/internal/web/components"
+	"github.com/mrpants16/autohoster/backend/internal/webhook"
 )
 
 // HTTP server limits.
@@ -84,11 +86,23 @@ type Options struct {
 	SQL *sql.DB
 	// Git checks repository URLs on the "Host a site" form (git ls-remote).
 	Git gitops.Runner
+	// Box encrypts the sites' deploy keys, webhook secrets and variables.
+	// Nil only in tests without a database.
+	Box *secrets.Box
+	// Webhooks is where git hosts reach the webhook listener.
+	Webhooks WebhookOptions
 	// Uploads are the Files panel's limits; zero values use the defaults.
 	Uploads UploadLimits
 	// Now is the clock; nil means time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
+}
+
+// WebhookOptions say where git hosts reach the webhook listener, to show
+// the address on a site's "Automatic deploys" page.
+type WebhookOptions struct {
+	ListenAddr string // "" = webhooks are off on this server
+	BaseURL    string // AUTOHOSTER_WEBHOOK_BASE_URL; "" = not set
 }
 
 // Server holds the dashboard and webhook handlers.
@@ -158,7 +172,10 @@ func New(options Options) (*Server, error) {
 		uploadLimits: options.Uploads.withDefaults(),
 	}
 	server.dashboard = server.dashboardRoutes()
-	server.webhook = server.webhookRoutes()
+	server.webhook, err = server.webhookRoutes()
+	if err != nil {
+		return nil, err
+	}
 	return server, nil
 }
 
@@ -242,6 +259,8 @@ func (s *Server) dashboardRoutes() http.Handler {
 			user.Get("/sites/new/type-fields", s.handleTypeFields)
 			user.Post("/sites/new/check", s.handleFullCheck)
 			user.Post("/sites/new/check/{field}", s.handleFieldCheck)
+			user.Post("/sites/new/deploy-key", s.handleDraftDeployKey)
+			user.Post("/sites/new/suggest-type", s.handleSuggestType)
 			user.Post("/sites", s.handleCreateSite)
 			user.Route("/sites/{siteID}", func(site chi.Router) {
 				site.Get("/", s.handleSitePage)
@@ -249,12 +268,18 @@ func (s *Server) dashboardRoutes() http.Handler {
 				site.Get("/status", s.handleSiteStatus)
 				site.Get("/edit", s.handleEditSite)
 				site.Get("/delete", s.handleDeletePage)
-				site.With(s.requireReauthFor(sitePathFor)).Post("/delete", s.handleDeleteSite)
+				site.With(s.requireReauthFor(siteSubPath("delete"))).Post("/delete", s.handleDeleteSite)
 				site.Post("/check", s.handleSiteAction(store.JobsActionCheck))
 				site.Post("/rebuild", s.handleSiteAction(store.JobsActionRebuild))
 				site.Post("/start", s.handleSiteAction(store.JobsActionStart))
 				site.Post("/stop", s.handleSiteAction(store.JobsActionStop))
 				site.Post("/restart", s.handleSiteAction(store.JobsActionRestart))
+				site.With(s.requireReauthFor(siteSubPath("env"))).Get("/env", s.handleEnvPage)
+				site.With(s.requireReauthFor(siteSubPath("env"))).Post("/env", s.handleSetEnv)
+				site.With(s.requireReauthFor(siteSubPath("env"))).Post("/env/delete", s.handleDeleteEnv)
+				site.Get("/automation", s.handleAutomation)
+				site.With(s.requireReauthFor(siteSubPath("automation"))).Post("/webhook/rotate", s.handleRotateWebhook)
+				site.With(s.requireReauthFor(siteSubPath("automation"))).Post("/deploy-key/rotate", s.handleRotateDeployKey)
 				site.Get("/activity", s.handleSiteActivity)
 				site.Get("/dockerfile", s.handleDockerfile)
 				site.Get("/files", s.handleFiles)
@@ -277,6 +302,7 @@ func (s *Server) dashboardRoutes() http.Handler {
 			admin.Post("/invites/{inviteID}/revoke", s.handleRevokeInvite)
 			admin.Get("/settings", s.handleSettings)
 			admin.With(s.requireReauth("/admin/settings")).Post("/settings/port-range", s.handleSetPortRange)
+			admin.With(s.requireReauth("/admin/settings")).Post("/settings/limits", s.handleSetLimits)
 			admin.With(s.requireReauth("/admin/settings")).Post("/settings/port-range/reassign", s.handleReassignPorts)
 			admin.Get("/archived", s.handleArchivedSites)
 			admin.With(s.requireReauthFor(archivedPathOf)).Post("/archived/{siteID}/transfer", s.handleTransferSite)
@@ -299,22 +325,25 @@ func (s *Server) dashboardRoutes() http.Handler {
 	return router
 }
 
-// webhookRoutes builds the webhook listener's handler. Until Phase 2 it
-// answers 404 to everything (ROUTES.md §8).
-func (s *Server) webhookRoutes() http.Handler {
-	var notFound http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte("not found\n"))
-	})
-	var handler http.Handler = notFound
-	handler = limitBody(defaultBodyLimit, s.renderPlainError)(handler)
+// webhookRoutes builds the webhook listener's handler (ROUTES.md §8):
+// POST /hooks/{siteId}, and 404 for everything else.
+func (s *Server) webhookRoutes() (http.Handler, error) {
+	// Tests without a database get a listener that knows no site.
+	var handler http.Handler = http.NotFoundHandler()
+	if s.options.SQL != nil && s.options.Box != nil {
+		var err error
+		handler, err = webhook.New(webhook.Options{DB: s.options.SQL, Box: s.options.Box, Logger: s.logger, Now: s.options.Now})
+		if err != nil {
+			return nil, err
+		}
+	}
+	handler = limitBody(webhook.MaxBodyBytes, s.renderPlainError)(handler)
 	handler = rateLimit(ratelimit.New(dashboardRateLimit), s.renderPlainError)(handler)
 	handler = securityHeaders(false)(handler)
 	handler = recoverPanic(s.logger, s.renderPlainError)(handler)
 	handler = logRequests(s.logger.With(slog.String("listener", "webhook")))(handler)
 	handler = withClientIP(s.options.TrustedProxies)(handler)
-	return handler
+	return handler, nil
 }
 
 // page builds the data every full page needs.

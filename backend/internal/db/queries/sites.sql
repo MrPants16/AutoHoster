@@ -1,8 +1,8 @@
 -- name: CreateSite :execlastid
 INSERT INTO sites (owner_id, name, folder_name, repo_url, branch, site_type, type_config,
                    host_port, container_port, health_check_path, data_mount_path, auto_deploy,
-                   created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                   poll_interval_sec, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetOwnSite :one
 -- The only way to load one site for its owner (authz.LoadOwnSite): a site of
@@ -10,7 +10,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 -- included). Archived sites have no owner, so they never match.
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, run_on,
        host_port, data_mount_path, data_size_bytes, stopped_by_admin, container_port,
-       health_check_path, auto_deploy, poll_interval_sec, status, status_checked_at,
+       health_check_path, auto_deploy, poll_interval_sec, polled_at, poll_error, webhook_at,
+       deploy_key_public, webhook_secret IS NOT NULL AS has_webhook, status, status_checked_at,
        started_at, restart_count, deployed_sha, last_deployed_at, created_at, updated_at,
        cpu_percent, cpu_limit_percent, mem_bytes, mem_limit, net_rx_gbps, net_tx_gbps, health_ms, metrics_at
 FROM sites
@@ -47,7 +48,8 @@ SET name = sqlc.arg(name), repo_url = sqlc.narg(repo_url), branch = sqlc.narg(br
     site_type = sqlc.arg(site_type), type_config = sqlc.arg(type_config),
     host_port = sqlc.arg(host_port), container_port = sqlc.narg(container_port),
     health_check_path = sqlc.arg(health_check_path), data_mount_path = sqlc.arg(data_mount_path),
-    auto_deploy = sqlc.arg(auto_deploy), updated_at = sqlc.arg(updated_at)
+    auto_deploy = sqlc.arg(auto_deploy), poll_interval_sec = sqlc.narg(poll_interval_sec),
+    poll_error = NULL, updated_at = sqlc.arg(updated_at)
 WHERE id = sqlc.arg(id) AND owner_id = sqlc.arg(owner_id) AND archived_at IS NULL;
 
 -- name: ArchiveOwnSite :execrows

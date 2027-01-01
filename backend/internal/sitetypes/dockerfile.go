@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"text/template"
@@ -23,6 +24,10 @@ var templates *template.Template = template.Must(template.ParseFS(templateFiles,
 const (
 	GeneratedDockerfile string = ".autohoster-dockerfile"
 	nginxConfigFile     string = ".autohoster-nginx.conf"
+	phpIniFile          string = ".autohoster-php.ini"
+	apachePortsFile     string = ".autohoster-apache-ports.conf"
+	apacheConfigFile    string = ".autohoster-apache.conf"
+	phpStartFile        string = ".autohoster-php-start.sh"
 	// SiteDir is where the site's files go in the build context of a
 	// generated Dockerfile ("" for Custom Dockerfile: the folder is the
 	// context, as its Dockerfile expects).
@@ -50,6 +55,9 @@ type templateData struct {
 	NodeImage          string
 	PythonImage        string
 	NginxImage         string
+	PHPImage           string
+	ComposerImage      string // "" = no composer install
+	WebRootTarget      string
 	InstallCommand     string
 	BuildCommand       string
 	StartCommand       string
@@ -68,15 +76,15 @@ func jsonString(value string) string {
 }
 
 // sitePath is a path inside the site folder, in the build context.
-func sitePath(path string, folder bool) string {
-	path = strings.TrimSuffix(path, "/")
-	if path == "." || path == "" {
+func sitePath(name string, folder bool) string {
+	name = strings.TrimSuffix(name, "/")
+	if name == "." || name == "" {
 		return siteDir + "/"
 	}
 	if folder {
-		return siteDir + "/" + path + "/"
+		return siteDir + "/" + name + "/"
 	}
-	return siteDir + "/" + path
+	return siteDir + "/" + name
 }
 
 // Plan returns how to build a site of type t with the (normalized)
@@ -104,12 +112,27 @@ func Plan(t Type, config Config) (BuildPlan, error) {
 			data.BuildCommand = execForm(config.BuildCommand)
 			data.OutputSource = jsonString("/src/" + strings.TrimSuffix(config.OutputDir, "/") + "/")
 		}
-		var nginx bytes.Buffer
-		var err error = templates.ExecuteTemplate(&nginx, "nginx.conf.tmpl", nil)
+		var err error
+		extra[nginxConfigFile], err = fixedFile("nginx.conf.tmpl")
 		if err != nil {
 			return BuildPlan{}, err
 		}
-		extra[nginxConfigFile] = nginx.Bytes()
+	case PHP:
+		data.PHPImage = imageFor(phpImages, config.PHPVersion)
+		if config.ComposerInstall {
+			data.ComposerImage = mirrored(composerImage)
+		}
+		data.WebRootTarget = jsonString(path.Join("/app", config.WebRoot))
+		extra[apachePortsFile] = []byte("Listen 8080\n")
+		for file, source := range map[string]string{
+			apacheConfigFile: "php-apache.conf.tmpl", phpIniFile: "php.ini.tmpl", phpStartFile: "php-start.sh.tmpl",
+		} {
+			var err error
+			extra[file], err = fixedFile(source)
+			if err != nil {
+				return BuildPlan{}, err
+			}
+		}
 	case PythonGunicorn, PythonUvicorn:
 		data.PythonImage = imageFor(pythonImages, config.PythonVersion)
 		data.RequirementsSource = jsonString(sitePath(config.RequirementsFile, false))
@@ -134,6 +157,16 @@ func Plan(t Type, config Config) (BuildPlan, error) {
 	return BuildPlan{Dockerfile: GeneratedDockerfile, SitePrefix: siteDir, Extra: extra, Generated: out.String()}, nil
 }
 
+// fixedFile renders a generated file that has no settings in it.
+func fixedFile(name string) ([]byte, error) {
+	var out bytes.Buffer
+	var err error = templates.ExecuteTemplate(&out, name, nil)
+	if err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
 // RunSpec is how a site's container runs.
 type RunSpec struct {
 	ContainerPort uint16
@@ -147,7 +180,7 @@ const tmpTmpfs string = "rw,noexec,nosuid,nodev,size=64m"
 // Run returns the container settings of type t.
 func Run(t Type, config Config) (RunSpec, error) {
 	switch t {
-	case Static:
+	case Static, PHP:
 		return RunSpec{ContainerPort: 8080, ReadOnlyRoot: true, Tmpfs: map[string]string{"/tmp": tmpTmpfs}}, nil
 	case PythonGunicorn, PythonUvicorn:
 		return RunSpec{ContainerPort: 8000, ReadOnlyRoot: true, Tmpfs: map[string]string{"/tmp": tmpTmpfs}}, nil

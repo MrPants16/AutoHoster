@@ -8,9 +8,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed" // the pinned host keys
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -35,7 +37,15 @@ var (
 	ErrInvalidBranch error = errors.New("not a valid branch name")
 	ErrNoBranch      error = errors.New("the branch does not exist in the repository")
 	ErrNeedsKey      error = errors.New("an SSH repository needs a deploy key")
+	ErrTimeout       error = errors.New("the repository didn't answer in time")
+	ErrKeyRefused    error = errors.New("the git host refused the deploy key: add the site's public key to the repository (read-only is enough)")
+	ErrUnknownHost   error = errors.New("the git host's SSH key isn't known here, or it changed: an admin has to add it to the file in AUTOHOSTER_GIT_KNOWN_HOSTS_FILE")
 )
+
+// pinnedHosts are the host keys of the public git hosts.
+//
+//go:embed known_hosts
+var pinnedHosts []byte
 
 // scpPattern is the git@host:path form (user and host strictly limited, the
 // path may not start with "-" or "/").
@@ -119,8 +129,7 @@ func ValidateBranch(ctx context.Context, branch string) error {
 
 // SSHKey is a deploy key for one command.
 type SSHKey struct {
-	PrivateKey     []byte // OpenSSH private key
-	KnownHostsFile string // managed known_hosts; host keys are checked strictly
+	PrivateKey []byte // OpenSSH private key
 }
 
 // Runner runs git commands.
@@ -129,6 +138,33 @@ type Runner struct {
 	Timeout time.Duration // per command; DefaultTimeout when 0
 	Logs    io.Writer     // receives git's progress output, line by line
 	CAFile  string        // extra CA bundle for https (a self-hosted git server with its own CA)
+	// KnownHostsFile has the SSH host keys of other git hosts than the
+	// pinned ones. Host keys are always checked; an unknown host is refused.
+	KnownHostsFile string
+}
+
+// WithKey returns the runner with a deploy key (nil or empty: none).
+func (r Runner) WithKey(privateKey []byte) Runner {
+	r.Key = nil
+	if len(privateKey) > 0 {
+		r.Key = &SSHKey{PrivateKey: privateKey}
+	}
+	return r
+}
+
+// writeKnownHosts writes the accepted host keys for one command.
+func (r Runner) writeKnownHosts(file string) error {
+	var known []byte = bytes.Clone(pinnedHosts)
+	if r.KnownHostsFile != "" {
+		var extra []byte
+		var err error
+		extra, err = os.ReadFile(r.KnownHostsFile)
+		if err != nil {
+			return fmt.Errorf("known hosts: %w", err)
+		}
+		known = append(append(known, '\n'), extra...)
+	}
+	return os.WriteFile(file, known, 0o600) // #nosec G703 -- a file in the command's own temporary folder
 }
 
 // baseArgs disable everything a repository or the machine could use to run
@@ -181,20 +217,20 @@ func (r Runner) command(ctx context.Context, dir string, args []string) (*exec.C
 		"GIT_PROTOCOL_FROM_USER=0",
 	}
 	if r.Key != nil {
-		if r.Key.KnownHostsFile == "" || !filepath.IsAbs(r.Key.KnownHostsFile) {
-			cleanup()
-			return nil, nil, errors.New("deploy key without a known_hosts file")
-		}
 		var keyFile string = filepath.Join(home, "deploy_key")
+		var hostsFile string = filepath.Join(home, "known_hosts")
 		err = os.WriteFile(keyFile, r.Key.PrivateKey, 0o600)
+		if err == nil {
+			err = r.writeKnownHosts(hostsFile)
+		}
 		if err != nil {
 			cleanup()
 			return nil, nil, err
 		}
 		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND="+strings.Join([]string{
 			"ssh", "-F", "/dev/null", "-i", keyFile, "-o", "IdentitiesOnly=yes",
-			"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + r.Key.KnownHostsFile,
-			"-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
+			"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + hostsFile,
+			"-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
 		}, " "))
 	} else {
 		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=/bin/false")
@@ -229,10 +265,10 @@ func (r Runner) run(ctx context.Context, dir string, args ...string) error {
 	cmd.Stderr = output
 	err = cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return fmt.Errorf("git %s: timed out after %s", args[0], timeout)
+		return fmt.Errorf("git %s (%s): %w", args[0], timeout, ErrTimeout)
 	}
 	if err != nil {
-		return fmt.Errorf("git %s: %w: %s", args[0], err, tail.last())
+		return gitError(args[0], err, tail.String(), tail.last())
 	}
 	return nil
 }
@@ -256,12 +292,49 @@ func (r Runner) output(ctx context.Context, dir string, timeout time.Duration, a
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	if ctx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("git %s: timed out after %s", args[0], timeout)
+		return "", fmt.Errorf("git %s (%s): %w", args[0], timeout, ErrTimeout)
 	}
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, stderr.last())
+		return "", gitError(args[0], err, stderr.String(), stderr.last())
 	}
 	return stdout.String(), nil
+}
+
+// gitError explains a failed git command; SSH's two common failures get
+// their own errors.
+func gitError(command string, err error, output string, last string) error {
+	switch {
+	case strings.Contains(output, "Host key verification failed"):
+		return ErrUnknownHost
+	case strings.Contains(output, "Permission denied (publickey"):
+		return ErrKeyRefused
+	}
+	return fmt.Errorf("git %s: %w: %s", command, err, last)
+}
+
+// IsSetupError reports an error that only a change to the site, its key or
+// the server's settings fixes, so retrying is pointless.
+func IsSetupError(err error) bool {
+	return errors.Is(err, ErrNoBranch) || errors.Is(err, ErrInvalidURL) || errors.Is(err, ErrInvalidBranch) ||
+		errors.Is(err, ErrNeedsKey) || errors.Is(err, ErrKeyRefused) || errors.Is(err, ErrUnknownHost)
+}
+
+// Explain says in one sentence, for the site's owner, why a repository
+// can't be used. It never shows what the remote host sent.
+func Explain(err error) string {
+	switch {
+	case errors.Is(err, ErrNoBranch):
+		return "the branch doesn't exist in the repository"
+	case errors.Is(err, ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return ErrTimeout.Error()
+	case IsSetupError(err):
+		for _, known := range []error{ErrInvalidURL, ErrInvalidBranch, ErrNeedsKey, ErrKeyRefused, ErrUnknownHost} {
+			if errors.Is(err, known) {
+				return known.Error()
+			}
+		}
+	}
+	return "the repository can't be reached; check its address, and for a private one that its deploy key is added"
 }
 
 // Commit is the deployed commit.
@@ -391,6 +464,105 @@ func (r Runner) DefaultBranch(ctx context.Context, repoURL string) (string, erro
 		}
 	}
 	return "", ErrNoBranch
+}
+
+// Limits of Peek.
+const (
+	peekTimeout   time.Duration = 15 * time.Second
+	peekMaxBytes  int64         = 64 << 20 // downloaded, for servers that ignore the filter
+	peekMaxFiles  int           = 5000
+	peekFileBytes int           = 48 << 10
+)
+
+// Peek lists the files of a branch's newest commit and reads the named ones
+// (those that exist and are small), to suggest a site type. Nothing is
+// checked out: only the file list is downloaded, and then the few files.
+func (r Runner) Peek(ctx context.Context, repoURL string, branch string, read []string) ([]string, map[string]string, error) {
+	var err error = r.check(repoURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	var dir string
+	dir, err = os.MkdirTemp("", "autohoster-peek-")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, peekTimeout)
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if folderBytes(dir) > peekMaxBytes {
+				cancel()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	var problem = func(cause error) error {
+		if ctx.Err() != nil {
+			return fmt.Errorf("git: %w", ErrTimeout) // or too large
+		}
+		return cause
+	}
+	r.Logs = nil
+	err = r.run(ctx, "", "clone", "--quiet", "--no-checkout", "--no-tags", "--single-branch", "--depth", "1", "--filter=blob:none",
+		"--no-recurse-submodules", "--branch", branch, "--", repoURL, dir)
+	if err != nil {
+		if strings.Contains(err.Error(), "Remote branch") && strings.Contains(err.Error(), "not found") {
+			return nil, nil, ErrNoBranch
+		}
+		return nil, nil, problem(err)
+	}
+	var listing string
+	listing, err = r.output(ctx, dir, peekTimeout, "ls-tree", "-r", "-z", "--name-only", "HEAD")
+	if err != nil {
+		return nil, nil, problem(err)
+	}
+	// Only the end of a very long list is kept, so its first entry may be
+	// half a name. The root files matter most and are listed on their own.
+	var root string
+	root, err = r.output(ctx, dir, peekTimeout, "ls-tree", "-z", "--name-only", "HEAD")
+	if err != nil {
+		return nil, nil, problem(err)
+	}
+	var files []string
+	var known map[string]bool = map[string]bool{}
+	for _, name := range strings.Split(root+listing, "\x00") {
+		if name != "" && !known[name] && len(files) < peekMaxFiles {
+			known[name] = true
+			files = append(files, name)
+		}
+	}
+	var contents map[string]string = map[string]string{}
+	for _, name := range read {
+		if !known[name] {
+			continue
+		}
+		var text string
+		text, err = r.output(ctx, dir, peekTimeout, "cat-file", "blob", "HEAD:"+name)
+		if err == nil && len(text) <= peekFileBytes {
+			contents[name] = text
+		}
+	}
+	return files, contents, problem(nil)
+}
+
+// folderBytes adds up the files of a folder.
+func folderBytes(dir string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil //nolint:nilerr // a file git just moved away: ignore it
+		}
+		var info fs.FileInfo
+		info, err = entry.Info()
+		if err == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }
 
 // check refuses an invalid URL or an SSH URL without a key.

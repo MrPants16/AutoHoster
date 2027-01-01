@@ -135,6 +135,33 @@ proxy. Put the proxy's address in `DASHBOARD_CLIENTS_V4` too. `serve` warns
 at start if it serves plain HTTP on a network address with neither TLS files
 nor trusted proxies set.
 
+### Webhooks and private repositories (optional)
+
+**Webhooks.** Sites look for new commits by themselves every few minutes. To
+deploy a push at once, turn on the webhook listener and forward a public name
+to it from your reverse proxy:
+
+```ini
+AUTOHOSTER_WEBHOOK_LISTEN_ADDR=192.168.1.20:8081
+AUTOHOSTER_WEBHOOK_BASE_URL=https://hooks.example.com
+```
+
+It serves only `POST /hooks/{site}` and never the dashboard. Forward nothing
+but that path, keep the request body unchanged (the signature covers it), and
+keep the proxy in `AUTOHOSTER_TRUSTED_PROXIES`, so the rate limit counts the
+git host's addresses. The firewall lets only your reverse proxy and LAN reach
+the port (`WEBHOOK_PORTS`).
+
+**Private repositories** need the SSH client: `sudo apt install openssh-client`.
+GitHub, GitLab and Bitbucket work right away. For another git server, get its
+host key, compare it with what the server's admin gives you, and point
+`AUTOHOSTER_GIT_KNOWN_HOSTS_FILE` at it:
+
+```sh
+ssh-keyscan git.example.com | sudo tee /etc/autohoster/known_hosts
+ssh-keygen -lf /etc/autohoster/known_hosts      # the fingerprints to compare
+```
+
 ## 7. systemd units
 
 | Unit | What |

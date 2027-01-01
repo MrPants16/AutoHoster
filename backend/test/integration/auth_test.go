@@ -109,6 +109,7 @@ func newAuthEnvWith(t *testing.T, change func(options *dashboard.Options)) *auth
 		Queries:   store.New(runtime),
 		Ports:     portService,
 		SQL:       runtime,
+		Box:       box,
 		Now:       clock.Now,
 		Logger:    logger,
 	}

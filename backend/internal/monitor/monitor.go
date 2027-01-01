@@ -34,7 +34,6 @@ const (
 type Containers interface {
 	State(ctx context.Context, siteID uint64) (dockerapi.ContainerState, error)
 	Stats(ctx context.Context, siteID uint64) (dockerapi.Stats, error)
-	CPULimitPercent() float64
 }
 
 // DataSizer measures a site's data folder (sitedata.Store).
@@ -304,7 +303,7 @@ func (m *Monitor) checkSite(ctx context.Context, site store.ListSitesForMonitorR
 		if seen.Healthy {
 			params.HealthMs = &healthMS
 		}
-		metric = m.sample(ctx, site.ID, state.ID, &params)
+		metric = m.sample(ctx, site.ID, state, &params)
 		if metric != nil && seen.Healthy {
 			metric.HealthMs = &healthMS
 		}
@@ -346,7 +345,7 @@ func (m *Monitor) health(ctx context.Context, site store.ListSitesForMonitorRow)
 
 // sample reads the container's counters, fills the usage columns of params
 // and returns the metric row to store (nil until two readings exist).
-func (m *Monitor) sample(ctx context.Context, siteID uint64, containerID string, params *store.SetSiteMonitoredParams) *store.AddSiteMetricParams {
+func (m *Monitor) sample(ctx context.Context, siteID uint64, state dockerapi.ContainerState, params *store.SetSiteMonitoredParams) *store.AddSiteMetricParams {
 	var stats dockerapi.Stats
 	var err error
 	stats, err = m.options.Docker.Stats(ctx, siteID)
@@ -356,7 +355,7 @@ func (m *Monitor) sample(ctx context.Context, siteID uint64, containerID string,
 	}
 	var now time.Time = m.options.Now().UTC()
 	var current sample = sample{
-		containerID: containerID, at: now, cpuTotal: stats.CPUTotal, systemCPU: stats.SystemCPU,
+		containerID: state.ID, at: now, cpuTotal: stats.CPUTotal, systemCPU: stats.SystemCPU,
 		onlineCPUs: stats.OnlineCPUs, rxBytes: stats.NetRxBytes, txBytes: stats.NetTxBytes,
 	}
 	m.mutex.Lock()
@@ -370,7 +369,7 @@ func (m *Monitor) sample(ctx context.Context, siteID uint64, containerID string,
 		var memLimit uint64 = stats.MemLimit
 		params.MemLimit = &memLimit
 	}
-	var limit float64 = m.options.Docker.CPULimitPercent()
+	var limit float64 = float64(state.NanoCPUs) / 1e7 // 100 = one core
 	if limit <= 0 {
 		limit = float64(max(stats.OnlineCPUs, 1)) * 100
 	}

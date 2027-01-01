@@ -9,6 +9,10 @@ templ SitePage(page Page, view SitePageView) {
 			<a href="/">← Sites</a>
 			<h1 class="page-title">{ view.Name }</h1>
 			<span class="top-bar-spacer"></span>
+			if view.Status.HasRepo {
+				<a class="button button-secondary" href={ templ.SafeURL(sitePathTo(view.ID, "automation")) }>Automatic deploys</a>
+			}
+			<a class="button button-secondary" href={ templ.SafeURL(sitePathTo(view.ID, "env")) }>Variables</a>
 			<a class="button button-secondary" href={ templ.SafeURL(sitePathTo(view.ID, "edit")) }>Edit</a>
 			<a class="button button-secondary" href={ templ.SafeURL(sitePathTo(view.ID, "delete")) }>Delete</a>
 		</div>

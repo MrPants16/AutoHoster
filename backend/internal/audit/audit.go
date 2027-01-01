@@ -47,6 +47,12 @@ const (
 	ActionSiteRestart       string = "site_restart"
 	ActionSiteFilesUpload   string = "site_files_upload"
 	ActionSiteFilesDelete   string = "site_files_delete"
+	// A site's secrets. The details never hold a value, only names.
+	ActionSiteEnvSet          string = "site_env_set"
+	ActionSiteEnvDelete       string = "site_env_delete"
+	ActionSiteWebhookRotate   string = "site_webhook_rotate"
+	ActionSiteDeployKeyRotate string = "site_deploy_key_rotate"
+	ActionLimitsChange        string = "limits_change"
 	// An admin's Start / Stop / Restart of a user's site. The admin's own
 	// entry; the owner gets a site_start / site_stop / site_restart entry
 	// with "admin" as its source (never the admin's name or address).
@@ -67,7 +73,7 @@ var AccountActions []string = []string{
 	ActionInviteCreate, ActionRegister, ActionLoginOK, ActionLoginFail,
 	ActionResetLinkCreate, ActionResetComplete, ActionInviteRevoke, ActionAccountLimit,
 	ActionAccountBlock, ActionAccountUnblock, ActionAccountDisable, ActionAccountEnable,
-	ActionPortRangeChange, ActionPortsReassign, ActionAdminSiteStart, ActionAdminSiteStop, ActionAdminSiteRestart,
+	ActionPortRangeChange, ActionPortsReassign, ActionLimitsChange, ActionAdminSiteStart, ActionAdminSiteStop, ActionAdminSiteRestart,
 	ActionAccountDelete, ActionSiteTransfer,
 }
 
@@ -80,6 +86,7 @@ var AllActions []string = []string{
 	ActionAccountDisable, ActionAccountEnable, ActionPortRangeChange, ActionPortsReassign,
 	ActionSitePortChange, ActionSiteCreate, ActionSiteEdit, ActionSiteDelete, ActionSiteCheck,
 	ActionSiteRebuild, ActionSiteStart, ActionSiteStop, ActionSiteRestart,
+	ActionSiteEnvSet, ActionSiteEnvDelete, ActionSiteWebhookRotate, ActionSiteDeployKeyRotate, ActionLimitsChange,
 	ActionSiteFilesUpload, ActionSiteFilesDelete, ActionAdminSiteStart, ActionAdminSiteStop, ActionAdminSiteRestart,
 	ActionAccountDelete, ActionSiteTransfer, ActionSiteReceive,
 }

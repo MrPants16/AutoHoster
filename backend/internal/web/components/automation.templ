@@ -1,0 +1,202 @@
+package components
+
+// Automation is a site's "Automatic deploys" page: polling, the webhook and
+// the deploy key.
+templ Automation(page Page, view AutomationView) {
+	@layout(page) {
+		<div class="page-header">
+			<a href={ templ.SafeURL(sitePath(view.SiteID)) }>← { view.Name }</a>
+			<h1 class="page-title">Automatic deploys</h1>
+			<span class="top-bar-spacer"></span>
+			<a class="button button-secondary" href={ templ.SafeURL(sitePathTo(view.SiteID, "edit")) }>Edit</a>
+		</div>
+		if !view.HasRepo {
+			<section class="panel">
+				<p>This site has no repository: its files are managed by hand, and it only changes when you press Rebuild.</p>
+			</section>
+		} else {
+			<section class="panel section">
+				<h2 class="section-title">New commits</h2>
+				<dl class="facts">
+					<dt>Automatic deploys</dt>
+					<dd>{ view.Summary }</dd>
+					if view.Polls {
+						<dt>Last look</dt>
+						<dd>{ view.LastPoll }</dd>
+					}
+				</dl>
+				if view.PollError != "" {
+					<p class="field-error">{ Sentence(view.PollError) }</p>
+				}
+				if view.Enabled && view.Stopped {
+					<p class="muted">The site is stopped, so nothing is deployed until you start it.</p>
+				}
+				<p class="muted">Turn automatic deploys on or off, and choose how often to look, with Edit → Advanced. A commit whose deploy fails isn't tried again by itself: push a fix, or press Check for update.</p>
+			</section>
+			@webhookPanel(page, view)
+			@deployKeyPanel(page, view)
+		}
+	}
+}
+
+// webhookPanel sets up the site's webhook.
+templ webhookPanel(page Page, view AutomationView) {
+	<section class="panel section">
+		<h2 class="section-title">Webhook</h2>
+		if !view.WebhooksOn {
+			<p class="muted">Webhooks are off on this server; the site looks for new commits by itself instead. The admin can turn them on with <span class="mono">AUTOHOSTER_WEBHOOK_LISTEN_ADDR</span>.</p>
+		} else {
+			<p class="muted">With a webhook the git host reports a push at once, instead of AutoHoster looking every few minutes.</p>
+			if view.NewSecret != "" {
+				<div class="notice" role="status">
+					<p><strong>Copy the secret now: it is shown only this once.</strong></p>
+					<pre class="code-view">{ view.NewSecret }</pre>
+				</div>
+			}
+			<dl class="facts">
+				<dt>Payload URL</dt>
+				<dd class="mono">{ view.WebhookURL }</dd>
+				<dt>Content type</dt>
+				<dd class="mono">application/json</dd>
+				<dt>Events</dt>
+				<dd>Just the push event</dd>
+				<dt>Secret</dt>
+				<dd>
+					if view.HasWebhook {
+						set
+					} else {
+						<span class="muted">none yet — the webhook doesn't work without one</span>
+					}
+				</dd>
+				if view.HasWebhook {
+					<dt>Last delivery</dt>
+					<dd>{ view.LastDelivery }</dd>
+				}
+			</dl>
+			if !view.BaseURLSet {
+				<p class="muted">Replace &lt;this server&gt; with the address your git host reaches this server at, or ask the admin to set <span class="mono">AUTOHOSTER_WEBHOOK_BASE_URL</span>.</p>
+			}
+			<p class="muted">On GitHub: Settings → Webhooks → Add webhook. On Gitea and Forgejo: Settings → Webhooks → Add webhook → Gitea or Forgejo, with the same values.</p>
+			if !view.Enabled {
+				<p class="muted">Automatic deploys are off for this site, so pushes are ignored.</p>
+			}
+			<form class="form" method="post" action={ templ.SafeURL(sitePathTo(view.SiteID, "webhook/rotate")) }>
+				@csrfField(page)
+				<div class="form-actions">
+					if view.HasWebhook {
+						<button class="button button-secondary" type="submit">Make a new secret</button>
+						<span class="field-hint">The old one stops working at once.</span>
+					} else {
+						<button class="button" type="submit">Make a secret</button>
+					}
+				</div>
+			</form>
+		}
+	</section>
+}
+
+// deployKeyPanel shows the site's deploy key and replaces it.
+templ deployKeyPanel(page Page, view AutomationView) {
+	<section class="panel section">
+		<h2 class="section-title">Deploy key</h2>
+		if view.NewKey {
+			<p class="notice" role="status">A new key was made. Add it to the repository now: deploys fail until you do. Then remove the old one there.</p>
+		}
+		if view.PublicKey != "" {
+			<p class="muted">Add this public key to the repository, read-only (GitHub: Settings → Deploy keys → Add deploy key, without write access). The private half stays encrypted on this server.</p>
+			<pre class="code-view">{ view.PublicKey }</pre>
+			if !view.UsesSSH {
+				<p class="muted">The site's repository address starts with https://, so the key isn't used. Change it to the SSH address (git@…) with Edit.</p>
+			}
+		} else {
+			<p class="muted">Only needed for a private repository: make a key, add it to the repository, then change the site's repository to its SSH address (git@…) with Edit.</p>
+		}
+		<form class="form" method="post" action={ templ.SafeURL(sitePathTo(view.SiteID, "deploy-key/rotate")) }>
+			@csrfField(page)
+			<div class="form-actions">
+				if view.PublicKey != "" {
+					<button class="button button-secondary" type="submit">Replace the key</button>
+					<span class="field-hint">The old one stops being used at once.</span>
+				} else {
+					<button class="button button-secondary" type="submit">Make a deploy key</button>
+				}
+			</div>
+		</form>
+	</section>
+}
+
+// DraftDeployKey is a deploy key made on the "Host a site" form, before the
+// site exists.
+templ DraftDeployKey(draftID string, publicKey string) {
+	<input type="hidden" name="draftKeyId" value={ draftID }/>
+	<p class="field-hint">Add this public key to the repository, read-only (GitHub: Settings → Deploy keys → Add deploy key, without write access), and use its SSH address above, like git@github.com:you/site.git. Then press Check. The key waits one hour for its site.</p>
+	<pre class="code-view">{ publicKey }</pre>
+}
+
+// EnvPage is a site's "Environment variables" page. It shows names only.
+templ EnvPage(page Page, view EnvView) {
+	@layout(page) {
+		<div class="page-header">
+			<a href={ templ.SafeURL(sitePath(view.SiteID)) }>← { view.Name }</a>
+			<h1 class="page-title">Environment variables</h1>
+		</div>
+		if view.Notice != "" {
+			<p class="notice" role="status">{ view.Notice }</p>
+		}
+		@SiteStatus(view.Status)
+		<section class="panel section">
+			<h2 class="section-title">Variables</h2>
+			<p class="muted">Passwords, API keys and settings for your site. Values are encrypted and never shown again, not even to admins. The site gets them when its container starts, not while it is built.</p>
+			<div class="table-wrap">
+				<table class="data-table">
+					<thead>
+						<tr>
+							<th scope="col">Name</th>
+							<th scope="col">Value</th>
+							<th scope="col"><span class="visually-hidden">Delete</span></th>
+						</tr>
+					</thead>
+					<tbody>
+						if len(view.Names) == 0 {
+							<tr class="empty-row">
+								<td colspan="3">No variables yet.</td>
+							</tr>
+						}
+						for _, name := range view.Names {
+							<tr>
+								<td class="mono">{ name }</td>
+								<td class="muted">hidden</td>
+								<td>
+									<form method="post" action={ templ.SafeURL(sitePathTo(view.SiteID, "env/delete")) }>
+										@csrfField(page)
+										<input type="hidden" name="name" value={ name }/>
+										<button class="link-button" type="submit">Delete<span class="visually-hidden">{ " " + name }</span></button>
+									</form>
+								</td>
+							</tr>
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+		<section class="panel section">
+			<h2 class="section-title">Add or replace a variable</h2>
+			@formError(view.Error)
+			<form class="form" method="post" action={ templ.SafeURL(sitePathTo(view.SiteID, "env")) } autocomplete="off">
+				@csrfField(page)
+				<label class="field">
+					<span class="field-label">Name</span>
+					<input class="field-input mono" type="text" name="name" value={ view.NewName } maxlength="64" required pattern="[A-Z_][A-Z0-9_]*" autocapitalize="characters" spellcheck="false" placeholder="DATABASE_URL"/>
+					<span class="field-hint">A–Z, 0–9 and _. An existing variable with this name is replaced.</span>
+				</label>
+				<label class="field">
+					<span class="field-label">Value</span>
+					<textarea class="field-input mono" name="value" rows="3" maxlength="4096" spellcheck="false" autocomplete="off"></textarea>
+				</label>
+				<div class="form-actions">
+					<button class="button" type="submit">Save</button>
+				</div>
+			</form>
+		</section>
+	}
+}

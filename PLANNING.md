@@ -383,8 +383,13 @@ Activity: 2026-12-18 14:01 admin pressed "Check for update" from 192.168.1.20
 For sites without a repository, the Repository line reads
 "none — files managed manually, no auto-update".
 
-Environment variables are shown by **name only**; values are never sent to the browser
-after being saved (edit = overwrite).
+Environment variables (`GET /sites/{id}/env`) are shown by **name only**; values are never
+sent to the browser after being saved (edit = overwrite). The container gets them at its
+next restart or deploy.
+
+**Automatic deploys** (`GET /sites/{id}/automation`) shows how new commits arrive: the
+polling interval with the last look and its error, the webhook address with a button for
+its secret (shown once), and the public half of the deploy key.
 
 ### 4.2.1 Files panel (sites without a repository only)
 
@@ -797,9 +802,13 @@ Archived sites
 
 1. **Trigger** — one of:
    - Webhook `POST /hooks/{siteId}` (verify HMAC `X-Hub-Signature-256`, constant-time compare)
-   - Poller: `git ls-remote origin refs/heads/<branch>` every N seconds, compare to last deployed SHA
+   - Poller (in the executor): `git ls-remote` for the branch at the site's interval
+     (default 5 min), compared to the last deployed SHA and to `seen_sha`, the newest
+     commit a deploy already tried
    - "Check for update" button / API call
-2. **Enqueue** — insert a `deployments` row (`queued`) and a `jobs` row.
+2. **Enqueue** — insert a `deployments` row (`queued`) and a `jobs` row. Webhook and
+   poller (`internal/autodeploy`) lock the site row first, add nothing while a deploy is
+   still waiting, and ignore stopped sites and sites with automatic deploys off.
 3. **Fetch** — executor claims the job, then in `SITES_ROOT/<folder_name>`:
    `git fetch origin && git reset --hard origin/<branch>`.
    Skipped for sites without a repository (they are built from the folder as it is,
@@ -877,9 +886,18 @@ strict)
   Anything more complex → use Custom Dockerfile.
 - Workers: integer 1–32.
 
-**Later (Phase 2):** suggest a type automatically by looking at the repo
-(`package.json` → Node.js, `requirements.txt` + `wsgi.py` → Gunicorn, only
-`index.html` → Static, `Dockerfile` → Custom).
+**Suggested type:** the form's *Suggest from the repository* button looks at the file
+list and at `Dockerfile`, `package.json` and `requirements.txt` (`sitetypes.Suggest`):
+`Dockerfile` → Custom (port from `EXPOSE`), `composer.json` or `index.php` → PHP,
+`manage.py` or `requirements.txt` → Gunicorn or Uvicorn, a `package.json` that builds with
+Vite, Astro, … → Static with a build, one with a start script → Node.js, only
+`index.html` → Static. It only pre-fills the form.
+
+**PHP details:** Apache listens on 8080 as `USER 10001` with a read-only root; the site's
+folder is `/app`, the web root is linked as DocumentRoot, `.htaccess` works, dotfiles are
+never served, `pdo_mysql` and `mysqli` are built in. `composer install` runs in its own
+build stage. Laravel writes to its storage folder, so set the variable
+`LARAVEL_STORAGE_PATH=/data/storage`; its subfolders are made at start.
 
 ### 6.2 Runtime adapters
 
@@ -1166,6 +1184,9 @@ equivalent to root on the host, so it is treated as a high-value target.
   network, no bind-mounting the Docker socket into sites.
 
 ### 9.7 Data protection
+- SSH git hosts are checked against known keys (`StrictHostKeyChecking=yes`), never
+  trusted on first use. Deploy keys are written to a private temporary folder for one git
+  command and deleted with it.
 - Secrets (deploy keys, webhook secrets, TOTP secrets, env vars) encrypted with
   AES-256-GCM in the application before they reach MySQL; master key outside the
   database (`AUTOHOSTER_MASTER_KEY` in the `0600` `.env`, or an environment variable).
@@ -1288,12 +1309,13 @@ The detailed build order for these phases, with a "Done when" check per step, is
       live log, followed only while its page is open (Step 13)
 
 ### Phase 2 — Automatic Deploys & Metrics
-- [ ] Webhook listener (separate port) with HMAC verification (GitHub first)
-- [ ] Poller fallback
-- [ ] Private repos via per-site deploy keys
-- [ ] Encrypted env vars per site
-- [ ] Sparkline graphs on the site page (last hour)
-- [ ] PHP site type; automatic site type suggestion from repo contents
+- [x] Webhook listener (separate port) with HMAC verification (GitHub, Gitea, Forgejo)
+- [x] Poller fallback
+- [x] Private repos via per-site deploy keys
+- [x] Encrypted env vars per site
+- [x] Sparkline graphs on the site page (1 h / 24 h / 7 d)
+- [x] PHP site type; site type suggestion from repo contents
+- [x] Resource limits set by the admin on the Settings page
 
 ### Phase 3 — Zero Downtime
 - [ ] Built-in port proxy per site (stable public port, internal container ports)

@@ -94,6 +94,7 @@ type Config struct {
 	BaseURL           string
 	ListenAddr        string
 	WebhookListenAddr string
+	WebhookBaseURL    string // public address of the webhook listener; "" = not known
 	TrustedProxies    []netip.Prefix
 	// TLSCertFile and TLSKeyFile make the dashboard serve HTTPS itself
 	// (both or neither).
@@ -138,6 +139,9 @@ type Executor struct {
 	BuildTimeout  time.Duration
 	HealthTimeout time.Duration
 	GitCAFile     string // extra CA bundle for a self-hosted git server
+	// GitKnownHostsFile has SSH host keys of git hosts other than GitHub,
+	// GitLab and Bitbucket.
+	GitKnownHostsFile string
 	// MonitorInterval is how often every site's status and usage are read.
 	MonitorInterval time.Duration
 	// MetricsRetention is how long usage samples are kept.
@@ -287,6 +291,10 @@ func (c *Config) parse() []Problem {
 	add(KeyListenAddr, err)
 	c.WebhookListenAddr, err = parseListenAddr(c.values[KeyWebhookListenAddr])
 	add(KeyWebhookListenAddr, err)
+	if c.values[KeyWebhookBaseURL] != "" {
+		c.WebhookBaseURL, err = parseWebhookBaseURL(c.values[KeyWebhookBaseURL])
+		add(KeyWebhookBaseURL, err)
+	}
 	c.TrustedProxies, err = parseTrustedProxies(c.values[KeyTrustedProxies])
 	add(KeyTrustedProxies, err)
 	c.TLSCertFile, err = parsePath(c.values[KeyTLSCertFile])
@@ -362,6 +370,8 @@ func (c *Config) parse() []Problem {
 	c.Executor.MetricsRetention = time.Duration(days) * 24 * time.Hour
 	c.Executor.GitCAFile, err = parsePath(c.values[KeyGitCAFile])
 	add(KeyGitCAFile, err)
+	c.Executor.GitKnownHostsFile, err = parsePath(c.values[KeyGitKnownHostsFile])
+	add(KeyGitKnownHostsFile, err)
 
 	var megabytes int
 	megabytes, err = parseIntRange(c.values[KeyUploadMaxFileMB], 1, 102400)
@@ -476,6 +486,12 @@ func (c Config) Validate(command Command) ([]string, error) {
 			warnings = append(warnings, fmt.Sprintf("%s is shorter than %d characters", KeyDBPassword, minPasswordLength))
 		}
 	}
+	if (command == CommandServe || command == CommandExecutor) && c.Executor.GitKnownHostsFile != "" {
+		var err error = checkFile(c.Executor.GitKnownHostsFile)
+		if err != nil {
+			problems = append(problems, Problem{Key: KeyGitKnownHostsFile, Message: err.Error()})
+		}
+	}
 	if c.Database.TLSCAFile != "" {
 		var err error = checkFile(c.Database.TLSCAFile)
 		if err != nil {
@@ -543,6 +559,21 @@ func parseBaseURL(raw string) (string, error) {
 		}
 	default:
 		return "", errors.New("must start with https://")
+	}
+	return parsed.Scheme + "://" + parsed.Host, nil
+}
+
+// parseWebhookBaseURL checks the address git hosts send webhooks to. Plain
+// http:// is fine on a LAN: deliveries are signed and hold no secret.
+func parseWebhookBaseURL(raw string) (string, error) {
+	var parsed *url.URL
+	var err error
+	parsed, err = url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.Opaque != "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return "", errors.New("must be a full address like https://hooks.example.com")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return "", errors.New("must be only scheme and host (and port), without a path, user, query or #")
 	}
 	return parsed.Scheme + "://" + parsed.Host, nil
 }

@@ -28,7 +28,7 @@ const getSiteForExecutor = `-- name: GetSiteForExecutor :one
 
 SELECT id, owner_id, name, folder_name, repo_url, branch, site_type, type_config, host_port,
        data_mount_path, container_port, health_check_path, status, stopped_by_admin, container_id,
-       deployed_sha, archived_at
+       deployed_sha, archived_at, deploy_key, env_vars
 FROM sites WHERE id = ?
 `
 
@@ -50,6 +50,8 @@ type GetSiteForExecutorRow struct {
 	ContainerID     sql.NullString
 	DeployedSha     sql.NullString
 	ArchivedAt      sql.NullTime
+	DeployKey       []byte
+	EnvVars         []byte
 }
 
 // Site reads and status writes of the executor. The executor acts for
@@ -75,6 +77,8 @@ func (q *Queries) GetSiteForExecutor(ctx context.Context, id uint64) (GetSiteFor
 		&i.ContainerID,
 		&i.DeployedSha,
 		&i.ArchivedAt,
+		&i.DeployKey,
+		&i.EnvVars,
 	)
 	return i, err
 }

@@ -52,8 +52,11 @@ Someone with no account: on the internet, in front of your sites, or on your LAN
 | Flood it | Body limits (413), per-route rate limits (429), server timeouts, at most 4 password hashes at once |
 
 **What remains:** anyone on the dashboard's LAN/VPN range can reach the login page.
-Keep that range small. The webhook port (Phase 2) will be the only part meant for the
-internet.
+Keep that range small. The webhook port is the only part meant for the internet. It is
+off by default and serves one route, `POST /hooks/{siteId}`: bodies up to 1 MiB, rate
+limits per IP and per site, and an HMAC-SHA256 signature with a 256-bit secret per site,
+compared in constant time. An unknown site and a wrong signature get the same `401`. All a
+valid delivery can do is queue a deploy of the site's own branch.
 
 ### 2. A malicious invited user
 
@@ -67,6 +70,7 @@ explicit).
 | Reach admin pages | `404` unless the account has a row in `admins`, which only MySQL's root can write |
 | Escape the site folder with uploads | Every path checked (no `..`, no absolute paths, a safe character set), written through `os.Root`, symlinks never followed, limits per file, per upload and on free space |
 | Escape through a repository | `https`/`ssh` only, no redirects, no hooks, no submodules, fsck on; symlinks that leave the folder are left out of the build context |
+| Read another user's secrets | Variables, deploy keys and webhook secrets are encrypted with the master key and bound to their site's row; pages show names and public keys only, behind re-authentication; they never reach a build, a log or an admin page |
 | Escape the container | User-namespace remapping (root in the container is an unprivileged user on the host), `CAP_DROP ALL`, `no-new-privileges`, no Docker socket, memory/CPU/PID limits |
 | Reach other sites, the LAN, MySQL, the dashboard, Docker | One Docker network per site with `icc=false`, and the egress firewall (checked with [`deploy/firewall/verify.sh`](deploy/firewall/verify.sh)) |
 | Fill the disk or the job queue | Upload limits and a minimum of free space; one job per site at a time; 60 actions a minute |
@@ -82,10 +86,12 @@ explicit).
   uses what).
 - **The data folder** has no quota yet: a site can fill `AUTOHOSTER_DATA_ROOT`. The
   profile page shows each site's data size.
-- **Git probing from the server:** the "Check" button runs `git ls-remote` on the
+- **Variables in the container:** the site's own code can read and print them (into its
+  log, which its owner sees), and root on the server can read them with `docker inspect`.
+- **Git probing from the server:** the "Check" and "Suggest" buttons run git on the
   server itself, so a user can point it at an `https://` or `ssh://` address on your
   LAN and learn whether something answers there (reached / not reached / timed out).
-  It is limited to git's fixed request, rate-limited, and shows nothing the host sent.
+  It is limited to git's fixed requests, rate-limited, and shows nothing the host sent.
   It stays open because self-hosted git servers on the LAN are supported. An allow-list
   of git hosts is noted in the roadmap.
 

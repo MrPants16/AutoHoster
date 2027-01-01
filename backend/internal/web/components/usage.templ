@@ -121,7 +121,7 @@ templ UsageRow(site SiteUsageRow) {
 		<td class="numeric">{ site.CPU }@warnMark(site.Warnings.CPU)</td>
 		<td class="numeric">{ site.Memory }@warnMark(site.Warnings.Memory)</td>
 		<td class="numeric">{ site.Net }</td>
-		<td class="numeric">{ site.DataSize }</td>
+		<td class="numeric">{ site.DataSize }@warnMark(site.Warnings.Data)</td>
 		<td class="numeric">{ site.Uptime }</td>
 		<td class="numeric">{ site.Restarts }@warnMark(site.Warnings.Restarts)</td>
 		<td>

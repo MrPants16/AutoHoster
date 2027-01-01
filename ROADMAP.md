@@ -498,16 +498,38 @@ Results: [`SECURITY.md`](SECURITY.md)
 
 ---
 
-## Phase 2 — Automatic deploys & more
+## Phase 2 — Automatic deploys & more ✔
 
-- [ ] Webhook listener `POST /hooks/{siteId}` with HMAC verification (GitHub first)
-- [ ] Poller fallback (`git ls-remote` per site interval)
-- [ ] Private repos: per-site deploy keys (generate, rotate)
-- [ ] Encrypted env vars per site (names only in UI)
-- [ ] Sparkline graphs (1 h / 24 h / 7 d)
-- [ ] PHP site type
-- [ ] Suggest a site type from the repo contents
-- [ ] Admin default resource limits (CPU, memory, PIDs, data size warning)
+- [x] Webhook listener `POST /hooks/{siteId}` with HMAC verification (`internal/webhook`):
+      GitHub, Gitea and Forgejo; the secret is made on the site's *Automatic deploys*
+      page and shown once
+- [x] Poller fallback (`internal/poller`, runs in the executor): `git ls-remote` every
+      minute, 5 minutes (default), 15 minutes or hour per site, or never
+- [x] Private repos: per-site deploy keys (Ed25519). Made on the *Host a site* form before
+      the site exists, replaced on the *Automatic deploys* page. Host keys are always
+      checked: GitHub, GitLab and Bitbucket are built in
+      (`internal/gitops/known_hosts`), others go in `AUTOHOSTER_GIT_KNOWN_HOSTS_FILE`
+- [x] Encrypted env vars per site (names only in UI, behind re-authentication)
+- [x] Sparkline graphs (1 h / 24 h / 7 d): already done in Step 13
+- [x] PHP site type (Apache, PHP 8.3–8.6, optional `composer install`)
+- [x] Suggest a site type from the repo contents (button on the form)
+- [x] Admin default resource limits (CPU, memory, PIDs, data size warning) on the
+      Settings page; they replace the `.env` values
+
+Decided here:
+- **A commit is tried once by itself.** The poller skips a commit that a deploy already
+  tried, so a commit that doesn't build isn't rebuilt every few minutes. A push,
+  *Redeliver* on GitHub, or **Check for update** tries again.
+- **A stopped site stays stopped:** pushes and polls don't start it.
+- **Sites that had automatic deploys ticked** before this phase (it did nothing then) get
+  the 5-minute interval with the migration.
+- **Variables reach the container, never the build,** so they can't end up in an image
+  layer or a build log. The container is recreated at the next restart.
+- **A transferred site loses its secrets** (variables, deploy key, webhook secret): they
+  belonged to the former owner.
+
+Left for later: `.zip` upload; GitLab's and Bitbucket's own webhook formats (their sites
+are polled).
 
 ## Phase 3 — Zero downtime
 

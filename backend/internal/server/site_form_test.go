@@ -20,7 +20,7 @@ import (
 func goodForm() components.SiteFormValues {
 	return components.SiteFormValues{
 		RepoURL: "https://git.example.com/me/blog.git", Name: "My blog", FolderName: "blog", SiteType: "python_gunicorn",
-		AutoDeploy: true, Type: map[string]string{"app": "blog.wsgi:application", "workers": "3"},
+		AutoDeploy: true, PollInterval: "300", Type: map[string]string{"app": "blog.wsgi:application", "workers": "3"},
 	}
 }
 
@@ -37,7 +37,7 @@ func TestCheckSiteFormAcceptsAndFillsDefaults(t *testing.T) {
 	if spec.Config.App != "blog.wsgi:application" || spec.Config.Workers != 3 || spec.Config.PythonVersion != sitetypes.DefaultPythonVersion {
 		t.Errorf("type settings: %+v", spec.Config)
 	}
-	if !spec.AutoDeploy {
+	if !spec.AutoDeploy || spec.PollSeconds == nil || *spec.PollSeconds != 300 {
 		t.Error("auto deploy lost")
 	}
 }
@@ -51,6 +51,7 @@ func TestCheckSiteFormRefuses(t *testing.T) {
 		"port":            func(v *components.SiteFormValues) { v.Port = "80" },
 		"siteType":        func(v *components.SiteFormValues) { v.SiteType = "compose" },
 		"app":             func(v *components.SiteFormValues) { v.Type["app"] = "import os" },
+		"pollInterval":    func(v *components.SiteFormValues) { v.PollInterval = "5" },
 		"workers":         func(v *components.SiteFormValues) { v.Type["workers"] = "lots" },
 		"healthCheckPath": func(v *components.SiteFormValues) { v.HealthPath = "health" },
 		"dataMountPath":   func(v *components.SiteFormValues) { v.MountPath = "/etc/app" },
@@ -66,13 +67,36 @@ func TestCheckSiteFormRefuses(t *testing.T) {
 	}
 }
 
-func TestSSHRepositoriesWaitForDeployKeys(t *testing.T) {
+func TestSSHRepositoriesAndPollIntervals(t *testing.T) {
 	var values components.SiteFormValues = goodForm()
 	values.RepoURL = "git@github.com:me/blog.git"
+	values.DraftKeyID = strings.Repeat("a1", 16)
+	values.PollInterval = "0"
+	var spec siteSpec
 	var errs map[string]string
+	spec, errs = checkSiteForm(context.Background(), values, false)
+	if len(errs) != 0 || spec.DraftKeyID != values.DraftKeyID || spec.PollSeconds != nil || !needsKey(spec.RepoURL) {
+		t.Errorf("SSH URL with a key: %+v %v", spec, errs)
+	}
+	values.DraftKeyID = "../../x"
 	_, errs = checkSiteForm(context.Background(), values, false)
 	if !strings.Contains(errs["repoUrl"], "deploy key") {
-		t.Errorf("SSH URL: %q", errs["repoUrl"])
+		t.Errorf("odd key id: %q", errs["repoUrl"])
+	}
+}
+
+func TestParseLimits(t *testing.T) {
+	var params store.SaveLimitSettingsParams
+	var errs map[string]string
+	params, errs = parseLimits(components.LimitsView{CPUs: "1,5", MemoryMiB: "1024", Pids: "300", DataWarnMiB: "0"})
+	if len(errs) != 0 || params.CpuMilli != 1500 || params.MemoryMib != 1024 || params.Pids != 300 {
+		t.Errorf("good limits: %+v %v", params, errs)
+	}
+	_, errs = parseLimits(components.LimitsView{CPUs: "NaN", MemoryMiB: "63", Pids: "x", DataWarnMiB: "-1"})
+	for _, field := range []string{"defaultCpus", "defaultMemoryMiB", "defaultPids", "dataWarnMiB"} {
+		if errs[field] == "" {
+			t.Errorf("%s: not refused", field)
+		}
 	}
 }
 
