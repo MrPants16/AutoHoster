@@ -5,9 +5,10 @@ invite. Give it a Git repository (or upload a folder), pick what kind of site it
 AutoHoster builds it, runs it in its own Docker container on its own port, and keeps it
 up to date when the repository changes.
 
-> **Status: early development.** The design is in [`PLANNING.md`](PLANNING.md), the HTTP API in
-> [`backend/ROUTES.md`](backend/ROUTES.md) and the build steps in
-> [`ROADMAP.md`](ROADMAP.md). Building has started: Steps 0 (project setup), 1 (CLI & `.env` settings) and 2 (database) are done.
+> **Status: Phase 1 is built; v0.1.0 is being prepared.** Steps 0–15 of
+> [`ROADMAP.md`](ROADMAP.md) are done and the security review (Step 16) is in
+> [`SECURITY.md`](SECURITY.md). The design is in [`PLANNING.md`](PLANNING.md), the HTTP
+> API in [`backend/ROUTES.md`](backend/ROUTES.md).
 
 ---
 
@@ -106,6 +107,7 @@ AutoHoster/
 ├── Makefile            # build, test, lint, vuln, dev database
 ├── PLANNING.md         # full design document
 ├── ROADMAP.md          # step-by-step build order
+├── SECURITY.md         # threat model, release checks, reporting a vulnerability
 └── README.md
 ```
 
@@ -128,15 +130,51 @@ The step-by-step build order is in [`ROADMAP.md`](ROADMAP.md). Open questions
 
 ---
 
-## Requirements (planned)
+## Installation
 
-- A Linux server with Docker
-- MySQL 8.0+
-- A folder for the sites (e.g. a NAS share mounted on the server), set as
-  `AUTOHOSTER_SITES_ROOT` in `.env`
-- Your own reverse proxy for domains and HTTPS
+### What you need
 
-Installation instructions will follow once Phase 1 is built.
+- A Linux server with systemd and nftables (the guides use **Ubuntu 24.04**)
+- **Docker 25** or newer, set up with user-namespace remapping
+- **MySQL 8.0** or newer (8.4 LTS recommended) on the same server
+- A folder for the sites, e.g. a NAS share mounted at `/mnt/nas/hosted`
+- Go and `make` to build the binary (on the server or on your own machine: the binary
+  is static, with no other files)
+- Your own reverse proxy for the sites' domains. The dashboard itself should stay on
+  your LAN or VPN
+
+### Steps
+
+Each step has its own guide with the exact commands:
+
+1. **Storage:** create the `autohoster` user, mount the sites folder with its marker
+   file, and create the data folder ([`deploy/storage`](deploy/storage/README.md)).
+2. **MySQL:** the database and AutoHoster's two accounts, then
+   `autohoster migrate` ([`deploy/mysql`](deploy/mysql/README.md) §1–2).
+3. **Docker:** Docker with [`daemon.json`](deploy/docker/daemon.json)
+   (`userns-remap`), plus the socket proxy that the executor uses
+   ([`deploy/docker`](deploy/docker/README.md)).
+4. **Binary and settings:** `make build`, then install `bin/autohoster` and
+   `/etc/autohoster/.env`. Copy every value from [`.env.example`](.env.example), and
+   generate the master key with `openssl rand -base64 32`
+   ([`deploy/README.md`](deploy/README.md) §4).
+5. **Firewall:** the nftables rules and their check script (§5). Run
+   `deploy/firewall/verify.sh` before hosting anyone's site.
+6. **TLS** for the dashboard: built in, or through your proxy (§6).
+7. **systemd:** `autohoster-serve`, `autohoster-executor`, the firewall unit and the
+   nightly backup timer (§7–8).
+8. **First account:** run `autohoster invite create --label me` and open the link. Set
+   a password and scan the 2FA code. Then make yourself admin with one SQL statement
+   ([`deploy/mysql`](deploy/mysql/README.md) §3).
+9. **Port range:** on *Settings*, choose the ports the sites may use. Then invite
+   people on *Accounts* and give them a site limit.
+10. **Test restore:** restore a backup once on another machine
+    ([`deploy/README.md`](deploy/README.md) §9), so you know it works before you need
+    it.
+
+To update, build the new binary, replace `/usr/local/bin/autohoster`, run
+`autohoster migrate`, and restart both services. Read [`SECURITY.md`](SECURITY.md)
+for what AutoHoster protects against and what it doesn't.
 
 ---
 

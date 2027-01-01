@@ -470,16 +470,29 @@ into new ones (same tables, rows, AUTO_INCREMENT counters, file owners, modes an
 links; the runtime login works). `deploy/firewall/verify.sh` passed from a container
 with the rules loaded (and caught every leak without them).
 
-### Step 16 — Security review & first release
+### Step 16 — Security review & first release ✔ (license and tag left)
 **Goal:** v0.1.0 that you can trust.
+Results: [`SECURITY.md`](SECURITY.md)
 
-- [ ] Every route in `ROUTES.md` has a test for access level and cross-account 404
-- [ ] `govulncheck` and `gosec` clean; dependencies reviewed
-- [ ] Short threat model (outsider, malicious invited user, stolen admin login)
-- [ ] Manual checks: CSRF, XSS (file and site names), path traversal, upload limits,
-      rate limits, session handling, CSP violations in the browser console
-- [ ] Installation guide in `README.md`, license chosen
-- [ ] Tag `v0.1.0`
+- [x] Every route in `ROUTES.md` has a test for access level and cross-account 404:
+      `TestRoutesDocMatchesRouter` fails when `ROUTES.md` and the router differ (a new
+      route must be documented, with an access level, before the tests pass);
+      `TestEveryRouteHasItsAccessLevel` walks every documented route as an anonymous
+      visitor, a user and an admin; `TestOtherAccountsIDsAre404` covers the ids that
+      aren't site ids (deployments, sessions, a site under the wrong account)
+- [x] `gosec` clean (in `make lint`), every `#nosec` reviewed; dependencies reviewed
+      (15 modules in the binary, all up to date, BSD / MIT / MPL-2.0)
+- [x] `govulncheck` (`make vuln`): no vulnerabilities found (2027-01-01)
+- [x] Short threat model (outsider, malicious invited user, stolen admin login) in
+      [`SECURITY.md`](SECURITY.md), with what remains and what to do after a stolen
+      admin login
+- [x] Manual checks: CSRF, XSS (file names, invite labels, build and container logs),
+      path traversal, upload limits, rate limits, session handling, CSP violations in
+      the browser console: all passed in Chromium against a real instance (the table
+      in `SECURITY.md`)
+- [x] Installation guide in `README.md`
+- [ ] **You:** choose the license
+- [ ] Tag `v0.1.0`: after the license and the two server checks of Step 15
 
 **Done when:** all checks pass and AutoHoster runs your first real sites.
 
@@ -524,7 +537,10 @@ with the rules loaded (and caught every leak without them).
 
 - Databases for hosted sites (MySQL / Postgres / Redis per site?)
 - API tokens for deploying from CI
-- Per-user disk quotas
+- Per-user disk quotas (the data folder has no quota yet, see `SECURITY.md`)
+- An allow-list of git hosts (`AUTOHOSTER_GIT_ALLOWED_HOSTS`?): the repository check
+  runs `git ls-remote` on the server, so a user can probe whether something answers
+  at an address on your LAN (`SECURITY.md`, threat 2)
 - Users deleting their own account / exporting their data
 - **Interface language per user.** Each account chooses its language on *My account*;
   the choice is stored in the database (e.g. `users.ui_language`, `en` by default) so it
