@@ -139,7 +139,7 @@ Done on 2027-01-01 against commit `fb437fc` plus the Step 16 changes.
 | Cross-account `404` | `TestSiteRoutesAre404ForOtherAccounts` covers every `{siteId}` route for another user and an admin. `TestOtherAccountsIDsAre404` covers deployments, sessions, and admin actions on a site under the wrong account. `TestNonAdminsGet404OnEveryAdminRoute` covers the admin routes | ✔ |
 | Static analysis | `make lint` (golangci-lint with gosec and staticcheck): 0 issues. Each of the 64 `#nosec` and 3 `nolint` comments was reviewed, each with its reason in the code | ✔ |
 | Known vulnerabilities | `make vuln` (govulncheck): no vulnerabilities found | ✔ |
-| Dependencies | 15 modules in the binary, all direct ones on their latest release. Licenses: BSD, MIT, and MPL-2.0 (MySQL driver, unmodified). No telemetry, no network calls of their own | ✔ |
+| Dependencies | 15 modules in the binary, all direct ones on their latest release. Licenses: BSD, MIT, and MPL-2.0 (MySQL driver, unmodified), all compatible with AutoHoster's AGPL-3.0. No telemetry, no network calls of their own | ✔ |
 | CSRF | A POST without a token: `403`, cross-site or same-origin. Tests: `internal/server/server_test.go`, `auth_test.go` | ✔ |
 | XSS | In Chromium, payloads in invite labels (from the CLI and the admin form), file names, request paths and user agents that end up in the container log on the site page. No script ran, everything was shown as text | ✔ |
 | CSP | No CSP violations and no page errors on any page, as a user and as an admin (including htmx polling and the log streams) | ✔ |

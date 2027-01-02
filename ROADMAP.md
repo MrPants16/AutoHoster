@@ -32,7 +32,6 @@ Phase 6  Multi-host
 | ~~Go module path~~ → `github.com/mrpants16/autohoster/backend` | Step 0 ✔ |
 | ~~Which NAS~~ → doesn't matter: the NAS is already mounted as a folder on the Ubuntu server; AutoHoster only needs `AUTOHOSTER_SITES_ROOT` in `.env` | Step 8 ✔ |
 | ~~When an owner deletes their own site~~ → **archived for now** (reversible): no owner, port freed, container and images removed, files and data kept; only admins see it. Change it if you want files removed instead | Step 11 ✔ (confirm) |
-| License | Step 16 |
 
 All settings live in one `.env` file for now; [`.env.example`](.env.example) lists
 every one of them.
@@ -470,7 +469,7 @@ into new ones (same tables, rows, AUTO_INCREMENT counters, file owners, modes an
 links; the runtime login works). `deploy/firewall/verify.sh` passed from a container
 with the rules loaded (and caught every leak without them).
 
-### Step 16 — Security review & first release ✔ (license and tag left)
+### Step 16 — Security review & first release ✔ (tag left)
 **Goal:** v0.1.0 that you can trust.
 Results: [`SECURITY.md`](SECURITY.md)
 
@@ -491,8 +490,8 @@ Results: [`SECURITY.md`](SECURITY.md)
       the browser console: all passed in Chromium against a real instance (the table
       in `SECURITY.md`)
 - [x] Installation guide in `README.md`
-- [ ] **You:** choose the license
-- [ ] Tag `v0.1.0`: after the license and the two server checks of Step 15
+- [x] License: AGPL-3.0 (version 3 only), in [`LICENSE`](LICENSE)
+- [ ] Tag `v0.1.0`: after the two server checks of Step 15
 
 **Done when:** all checks pass and AutoHoster runs your first real sites.
 

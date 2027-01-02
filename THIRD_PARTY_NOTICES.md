@@ -1,6 +1,6 @@
 # Third-party notices
 
-AutoHoster includes the following third-party data in its source and binary.
+AutoHoster itself is licensed under AGPL-3.0 ([`LICENSE`](LICENSE)). It includes the following third-party data in its source and binary.
 Go module dependencies keep their own licenses (see `backend/go.mod`).
 
 ## htmx and its SSE extension

@@ -220,3 +220,17 @@ For the real server (firewall, TLS, systemd units, nightly encrypted backups and
 restore procedure) follow [`deploy/README.md`](deploy/README.md).
 
 Run `make help` for every target and `./bin/autohoster help` for the commands.
+
+---
+
+## License
+
+AutoHoster is free software under the GNU Affero General Public License, version 3 only
+([`LICENSE`](LICENSE), SPDX `AGPL-3.0-only`). It comes without any warranty.
+
+In short: you may use, change and share it. If you share it, or let other people use a
+changed version over a network, you must offer them the source of your version under the
+same license. The sites you host with AutoHoster aren't affected.
+
+Third-party parts keep their own licenses:
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
